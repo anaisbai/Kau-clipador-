@@ -15,12 +15,13 @@ import java.nio.ByteBuffer
 class RetroClipExporter {
     fun export(
         segments: List<SegmentRingBuffer.Segment>,
+        startTimeMs: Long,
         endTimeMs: Long,
         output: File
     ): File {
         require(segments.isNotEmpty()) { "Buffer ainda não contém um período completo." }
         val ordered = segments.sortedBy { it.startedAtMs }
-        val outputStartUs = ordered.first().startedAtMs * 1_000L
+        val outputStartUs = startTimeMs * 1_000L
         val outputEndUs = endTimeMs * 1_000L
         require(outputEndUs > outputStartUs)
 
@@ -47,6 +48,11 @@ class RetroClipExporter {
                         started = true
                     }
                     extractor.selectTrack(track)
+                    if (index == 0) {
+                        // Seek to the closest preceding sync frame; this trims most of
+                        // the segment lead-in while preserving a decodable first GOP.
+                        extractor.seekTo(outputStartUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                    }
                     val maxInput = if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
                         format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE).coerceAtLeast(256 * 1024)
                     } else {
