@@ -31,6 +31,7 @@ class MainActivity : Activity() {
     private val preferences by lazy { getSharedPreferences("capture_settings", MODE_PRIVATE) }
     private var statusLabel: TextView? = null
     private var pendingCaptureAfterAudioPermission = false
+    private var pendingCaptureAfterOverlayPermission = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -110,16 +111,7 @@ class MainActivity : Activity() {
 
         val start = Button(this).apply {
             text = "Iniciar gravação de tela"
-            setOnClickListener {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
-                    checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
-                ) {
-                    pendingCaptureAfterAudioPermission = true
-                    requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_AUDIO_PERMISSION)
-                } else {
-                    requestScreenCaptureConsent()
-                }
-            }
+            setOnClickListener { beginCaptureFlow() }
         }
         root.addView(start)
 
@@ -152,6 +144,42 @@ class MainActivity : Activity() {
         statusLabel = label("Pronto. Configure o áudio e inicie a captura.", 14f)
         label("Escolha áudio interno, microfone ou os dois. A captura interna depende das regras do Android e do aplicativo/jogo; alguns sons podem ser bloqueados.", 13f)
         setContentView(root)
+    }
+
+    private fun beginCaptureFlow() {
+        // The capture service intentionally refuses to show floating controls without
+        // overlay permission. Request it before MediaProjection so the user never
+        // starts a session that silently has no REC/CLIP bubbles.
+        if (!Settings.canDrawOverlays(this)) {
+            pendingCaptureAfterOverlayPermission = true
+            val permissionIntent = Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:$packageName")
+            )
+            startActivity(permissionIntent)
+            Toast.makeText(
+                this,
+                "Ative a permissão para mostrar as bolhas REC e CLIP. Depois volte ao Cold Clipador.",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+            checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingCaptureAfterAudioPermission = true
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_AUDIO_PERMISSION)
+        } else {
+            requestScreenCaptureConsent()
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (pendingCaptureAfterOverlayPermission && Settings.canDrawOverlays(this)) {
+            pendingCaptureAfterOverlayPermission = false
+            beginCaptureFlow()
+        }
     }
 
     private fun requestScreenCaptureConsent() {
