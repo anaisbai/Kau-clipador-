@@ -156,13 +156,23 @@ class CaptureService : Service() {
 
     private fun drainEncoder(codec: MediaCodec) {
         val info = MediaCodec.BufferInfo()
+        var idleAfterStop = 0
         try {
             // Keep draining after stop is requested until the encoder emits EOS;
             // otherwise the final MP4 samples can be lost.
             while (true) {
                 val index = codec.dequeueOutputBuffer(info, 10_000)
                 when {
-                    index == MediaCodec.INFO_TRY_AGAIN_LATER -> Unit
+                    index == MediaCodec.INFO_TRY_AGAIN_LATER -> {
+                        if (stopping.get()) {
+                            idleAfterStop++
+                            check(idleAfterStop <= MAX_IDLE_DRAINS_AFTER_STOP) {
+                                "Encoder did not emit end-of-stream after stop"
+                            }
+                        } else {
+                            idleAfterStop = 0
+                        }
+                    }
                     index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                         check(!muxerStarted) { "Encoder output format changed more than once" }
                         trackIndex = muxer!!.addTrack(codec.outputFormat)
@@ -316,6 +326,7 @@ class CaptureService : Service() {
         const val EXTRA_CODEC_NAME = "capture_codec_name"
         private val publishedFiles = java.util.Collections.synchronizedSet(mutableSetOf<String>())
         private const val NOTIFICATION_ID = 4102
+        private const val MAX_IDLE_DRAINS_AFTER_STOP = 1_000
         private const val TAG = "ColdClipCapture"
     }
 }
