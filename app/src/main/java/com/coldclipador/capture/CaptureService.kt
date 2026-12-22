@@ -28,8 +28,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  * First capture-engine milestone: authorized MediaProjection -> AVC surface encoder -> MP4.
  *
  * The activity must obtain user consent with MediaProjectionManager and start this service
- * with ACTION_START plus EXTRA_RESULT_CODE and EXTRA_RESULT_DATA. Audio, rolling segments,
- * pause/resume, and gallery publishing are separate follow-up milestones.
+ * with ACTION_START plus EXTRA_RESULT_CODE and EXTRA_RESULT_DATA. Audio and rolling retroactive
+ * segments are not implemented in this capture engine yet.
  */
 class CaptureService : Service() {
     private val stopping = AtomicBoolean(false)
