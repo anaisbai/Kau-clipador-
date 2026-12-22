@@ -257,12 +257,12 @@ class CaptureService : Service() {
 
         fun writeOrQueue(isAudio: Boolean, buffer: ByteBuffer, sampleInfo: MediaCodec.BufferInfo) {
             if (sampleInfo.size <= 0 || sampleInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) return
-            val copy = ByteArray(sampleInfo.size)
-            val duplicate = buffer.duplicate()
-            duplicate.position(sampleInfo.offset)
-            duplicate.limit(sampleInfo.offset + sampleInfo.size)
-            duplicate.get(copy)
             if (!muxerStarted) {
+                val copy = ByteArray(sampleInfo.size)
+                val duplicate = buffer.duplicate()
+                duplicate.position(sampleInfo.offset)
+                duplicate.limit(sampleInfo.offset + sampleInfo.size)
+                duplicate.get(copy)
                 pendingBytes += copy.size
                 check(pendingBytes <= MAX_PENDING_MUXER_BYTES) {
                     "Audio/video encoders did not become ready in time"
