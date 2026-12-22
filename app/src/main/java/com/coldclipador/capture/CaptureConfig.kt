@@ -9,8 +9,8 @@ enum class AudioMode {
 }
 
 /**
- * Stored capture preferences. Device codec support must be queried before
- * starting; selecting a profile does not guarantee the hardware can encode it.
+ * Preferences only: the actual codec, FPS and bitrate must be checked against
+ * the device's MediaCodec capabilities before a capture session is started.
  */
 data class CaptureConfig(
     val shortSide: Int = 480,
@@ -27,16 +27,20 @@ data class CaptureConfig(
         require(maxSavedClips in 1..100) { "O limite deve ficar entre 1 e 100 clipes" }
     }
 
-    /** Standard 16:9 landscape output sizes for 480p, 720p, 1080p and 2K. */
+    /**
+     * Keeps the screen's real aspect ratio and produces even dimensions,
+     * avoiding portrait/landscape distortion. shortSide represents the
+     * selected output's shorter dimension (480p/720p/1080p/1440p).
+     */
     fun landscapeSize(displayWidth: Int, displayHeight: Int): Pair<Int, Int> {
         require(displayWidth > 0 && displayHeight > 0)
-        val width = when (shortSide) {
-            480 -> 854
-            720 -> 1280
-            1080 -> 1920
-            1440 -> 2560
-            else -> error("Resolução não reconhecida")
-        }
-        return width to shortSide
+        val sourceLong = maxOf(displayWidth, displayHeight)
+        val sourceShort = minOf(displayWidth, displayHeight)
+        val targetLong = (shortSide.toDouble() * sourceLong / sourceShort)
+            .toInt()
+            .let { if (it % 2 == 0) it else it - 1 }
+            .coerceAtLeast(shortSide)
+        val targetShort = if (shortSide % 2 == 0) shortSide else shortSide - 1
+        return targetLong to targetShort
     }
 }
