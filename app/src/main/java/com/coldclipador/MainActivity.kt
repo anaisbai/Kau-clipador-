@@ -135,6 +135,7 @@ class MainActivity : Activity() {
             putExtra(CaptureService.EXTRA_HEIGHT, outputHeight)
             putExtra(CaptureService.EXTRA_FPS, fps)
             putExtra(CaptureService.EXTRA_BITRATE, bitrate)
+            putExtra(CaptureService.EXTRA_CODEC_NAME, supportedEncoder.codecName)
         }
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(serviceIntent)
