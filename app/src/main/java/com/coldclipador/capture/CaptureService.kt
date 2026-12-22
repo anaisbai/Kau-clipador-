@@ -35,11 +35,11 @@ import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * First capture-engine milestone: authorized MediaProjection -> AVC surface encoder -> MP4.
+ * Capture engine: authorized MediaProjection -> AVC surface encoder plus AAC audio -> MP4.
  *
- * The activity must obtain user consent with MediaProjectionManager and start this service
- * with ACTION_START plus EXTRA_RESULT_CODE and EXTRA_RESULT_DATA. Audio and rolling retroactive
- * segments are not implemented in this capture engine yet.
+ * The activity must obtain screen-capture consent and RECORD_AUDIO permission before starting
+ * this service. Playback capture remains subject to Android's per-app capture policy. The rolling
+ * buffer stores finalized audio/video segments and exports only complete requested windows.
  */
 class CaptureService : Service() {
     private val stopping = AtomicBoolean(false)
