@@ -116,6 +116,10 @@ class SegmentRingBuffer(
         }
     }
 
+    fun latestEndedAtMs(): Long? = synchronized(lock) {
+        segments.maxOfOrNull { it.endedAtMs }
+    }
+
     fun count(): Int = synchronized(lock) { segments.size }
 
     private fun pruneLocked(nowMs: Long) {
