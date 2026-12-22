@@ -26,7 +26,9 @@ import android.view.Surface
 import android.view.WindowManager
 import android.view.Gravity
 import android.view.View
+import android.view.MotionEvent
 import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -372,50 +374,125 @@ class CaptureService : Service() {
         val manager = getSystemService(WINDOW_SERVICE) as WindowManager
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(12, 10, 12, 10)
-            setBackgroundColor(0xDD202124.toInt())
+            setPadding(8, 8, 8, 8)
         }
-        panel.addView(TextView(this).apply {
-            text = "COLD CLIP • REC"
+        val bubbleSize = (64 * resources.displayMetrics.density).toInt()
+        val bubble = TextView(this).apply {
+            text = "REC"
+            textSize = 15f
+            setTextColor(0xFFFFFFFF.toInt())
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(0xFFE53935.toInt())
+                setStroke((2 * resources.displayMetrics.density).toInt(), 0xFFFFFFFF.toInt())
+            }
+            elevation = 8f
+            contentDescription = "Controles flutuantes do Cold Clipador"
+        }
+        panel.addView(bubble, LinearLayout.LayoutParams(bubbleSize, bubbleSize))
+
+        val controls = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(10, 8, 10, 8)
+            setBackgroundColor(0xDD202124.toInt())
+            visibility = View.GONE
+        }
+        controls.addView(TextView(this).apply {
+            text = "COLD CLIP • GRAVAÇÃO"
             setTextColor(0xFFFFFFFF.toInt())
             textSize = 12f
             gravity = Gravity.CENTER
         })
-        panel.addView(Button(this).apply {
+        controls.addView(Button(this).apply {
             text = "Pausar"
             setOnClickListener {
                 if (manuallyPaused) resumeManualCapture() else pauseManualCapture()
                 text = if (manuallyPaused) "Retomar" else "Pausar"
             }
         })
-        panel.addView(Button(this).apply {
+        controls.addView(Button(this).apply {
             text = "Parar e salvar"
             setOnClickListener { stopCapture() }
         })
-        panel.addView(Button(this).apply {
+        controls.addView(Button(this).apply {
             text = "Salvar últimos 30 segundos"
             setOnClickListener { exportRetroactiveClip(30) }
         })
-        panel.addView(Button(this).apply {
+        controls.addView(Button(this).apply {
             text = "Salvar último 1 minuto"
             setOnClickListener { exportRetroactiveClip(60) }
         })
-        panel.addView(Button(this).apply {
+        controls.addView(Button(this).apply {
             text = "Salvar últimos 2 minutos"
             setOnClickListener { exportRetroactiveClip(120) }
         })
-        panel.addView(Button(this).apply {
+        controls.addView(Button(this).apply {
             text = "Salvar últimos 5 minutos"
             setOnClickListener { exportRetroactiveClip(300) }
         })
-        val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE
+        panel.addView(controls)
+
+        val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else WindowManager.LayoutParams.TYPE_PHONE
         val params = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, type,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            type,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
-        ).apply { gravity = Gravity.TOP or Gravity.END; x = 12; y = 180 }
-        try { manager.addView(panel, params); overlayManager = manager; overlayView = panel }
-        catch (error: Exception) { Log.w(TAG, "Could not display floating controls", error) }
+        ).apply {
+            gravity = Gravity.TOP or Gravity.END
+            x = 12
+            y = 180
+        }
+
+        bubble.setOnClickListener {
+            controls.visibility = if (controls.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+        }
+        var downX = 0f
+        var downY = 0f
+        var startX = 0
+        var startY = 0
+        var moved = false
+        bubble.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = event.rawX
+                    downY = event.rawY
+                    startX = params.x
+                    startY = params.y
+                    moved = false
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.rawX - downX
+                    val dy = event.rawY - downY
+                    if (kotlin.math.abs(dx) > 6f || kotlin.math.abs(dy) > 6f) moved = true
+                    if (moved) {
+                        params.x = (startX - dx).toInt().coerceAtLeast(0)
+                        params.y = (startY + dy).toInt().coerceAtLeast(0)
+                        try { manager.updateViewLayout(panel, params) } catch (_: Exception) { }
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (!moved) bubble.performClick()
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> true
+                else -> false
+            }
+        }
+
+        try {
+            manager.addView(panel, params)
+            overlayManager = manager
+            overlayView = panel
+        } catch (error: Exception) {
+            Log.w(TAG, "Could not display floating controls", error)
+        }
     }
 
     private fun exportRetroactiveClip(durationSeconds: Int) {
