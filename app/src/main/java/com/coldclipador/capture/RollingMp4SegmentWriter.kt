@@ -4,6 +4,8 @@ import android.media.MediaCodec
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /**
  * Writes a continuous sequence of independently finalized MP4 segments from
@@ -23,6 +25,8 @@ class RollingMp4SegmentWriter(
     private var segmentEndUs: Long? = null
     private var sequence = 0L
     private var closed = false
+    @Volatile private var checkpointRequested = false
+    @Volatile private var checkpointLatch: CountDownLatch? = null
 
     init {
         require(segmentDurationUs >= 1_000_000L)
@@ -42,11 +46,16 @@ class RollingMp4SegmentWriter(
         if (info.size <= 0 || info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) return
         val pts = info.presentationTimeUs
         val start = segmentStartUs
-        if (start != null && pts - start >= segmentDurationUs &&
-            info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0
+        if (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0 &&
+            (checkpointRequested || (start != null && pts - start >= segmentDurationUs))
         ) {
             finalizeSegment()
             openSegment()
+            if (checkpointRequested) {
+                checkpointRequested = false
+                checkpointLatch?.countDown()
+                checkpointLatch = null
+            }
         }
         val target = muxer ?: error("Segment muxer unavailable")
         val trackIndex = track
@@ -58,6 +67,19 @@ class RollingMp4SegmentWriter(
         target.writeSampleData(trackIndex, buffer, copy)
         if (segmentStartUs == null) segmentStartUs = pts
         segmentEndUs = pts
+    }
+
+    /** Finalize at the next keyframe so exports include the freshest complete segment. */
+    fun checkpointAtNextKeyFrame(timeoutMs: Long = 3_000L): Boolean {
+        val latch = CountDownLatch(1)
+        checkpointLatch = latch
+        checkpointRequested = true
+        val completed = latch.await(timeoutMs, TimeUnit.MILLISECONDS)
+        if (!completed) {
+            checkpointRequested = false
+            checkpointLatch = null
+        }
+        return completed
     }
 
     @Synchronized
