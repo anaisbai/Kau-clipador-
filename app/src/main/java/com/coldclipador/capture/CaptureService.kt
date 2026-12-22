@@ -57,6 +57,7 @@ class CaptureService : Service() {
     private var audioEngine: AudioCaptureEngine? = null
     private var audioTrackIndex = -1
     private var audioMode = AudioMode.INTERNAL
+    @Volatile private var audioInputFailed = false
     private var segmentRing: SegmentRingBuffer? = null
     @Volatile private var latestEncodedPtsUs = 0L
     private val retroExporting = AtomicBoolean(false)
@@ -150,9 +151,12 @@ class CaptureService : Service() {
         val activeProjection = manager.getMediaProjection(resultCode, resultData)
             ?: error("MediaProjection authorization was not granted")
         projection = activeProjection
+        audioInputFailed = false
         audioEngine = AudioCaptureEngine(this, activeProjection, audioMode) { error ->
             Log.e(TAG, "Audio capture input failed", error)
             showServiceMessage("Falha na captura de áudio: ${error.message ?: "erro"}")
+            audioInputFailed = true
+            if (drainThread != null) stopCapture()
         }
         audioEngine!!.start()
         activeProjection.registerCallback(object : MediaProjection.Callback() {
@@ -194,6 +198,7 @@ class CaptureService : Service() {
         ) ?: error("Could not create virtual display")
 
         drainThread = Thread({ drainEncoder(codec) }, "ColdClip-MP4-Writer").apply { start() }
+        if (audioInputFailed) stopCapture()
         showFloatingControls()
     }
 
