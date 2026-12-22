@@ -71,6 +71,24 @@ class MainActivity : Activity() {
         }
         root.addView(start)
 
+        val pause = Button(this).apply {
+            text = "Pausar gravação"
+            setOnClickListener {
+                startService(Intent(this@MainActivity, CaptureService::class.java).setAction(CaptureService.ACTION_PAUSE))
+                statusLabel?.text = "Pausa solicitada."
+            }
+        }
+        root.addView(pause)
+
+        val resume = Button(this).apply {
+            text = "Retomar gravação"
+            setOnClickListener {
+                startService(Intent(this@MainActivity, CaptureService::class.java).setAction(CaptureService.ACTION_RESUME))
+                statusLabel?.text = "Retomada solicitada."
+            }
+        }
+        root.addView(resume)
+
         val stop = Button(this).apply {
             text = "Parar gravação"
             setOnClickListener {
