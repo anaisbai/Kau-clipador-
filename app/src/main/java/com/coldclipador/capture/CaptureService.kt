@@ -69,6 +69,7 @@ class CaptureService : Service() {
     private var outputFps = 30
     private var overlayManager: WindowManager? = null
     private var overlayView: View? = null
+    private var clipBubbleView: TextView? = null
     @Volatile private var manuallyPaused = false
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -144,7 +145,7 @@ class CaptureService : Service() {
         codecName: String
     ) {
         require(width >= 2 && height >= 2 && width % 2 == 0 && height % 2 == 0)
-        require(fps in 30..60 && bitrate in 1_000_000..80_000_000)
+        require(fps in 30..60 && bitrate in 4_000_000..100_000_000)
         outputWidth = width
         outputHeight = height
         outputFps = fps
@@ -396,7 +397,28 @@ class CaptureService : Service() {
             elevation = 8f
             contentDescription = "Controles flutuantes do Cold Clipador"
         }
-        panel.addView(bubble, LinearLayout.LayoutParams(bubbleSize, bubbleSize))
+        val clipBubble = TextView(this).apply {
+            text = "CLIP"
+            textSize = 13f
+            setTextColor(0xFFFFFFFF.toInt())
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(0xFF6A1B9A.toInt())
+                setStroke((2 * resources.displayMetrics.density).toInt(), 0xFFFFFFFF.toInt())
+            }
+            elevation = 8f
+            contentDescription = "Salvar os últimos 30 segundos"
+        }
+        val bubbleRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        bubbleRow.addView(bubble, LinearLayout.LayoutParams(bubbleSize, bubbleSize).apply {
+            rightMargin = (8 * resources.displayMetrics.density).toInt()
+        })
+        bubbleRow.addView(clipBubble, LinearLayout.LayoutParams(bubbleSize, bubbleSize))
+        panel.addView(bubbleRow)
 
         val controls = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -457,6 +479,7 @@ class CaptureService : Service() {
         bubble.setOnClickListener {
             controls.visibility = if (controls.visibility == View.VISIBLE) View.GONE else View.VISIBLE
         }
+        clipBubble.setOnClickListener { exportRetroactiveClip(30) }
         var downX = 0f
         var downY = 0f
         var startX = 0
@@ -496,6 +519,7 @@ class CaptureService : Service() {
             manager.addView(panel, params)
             overlayManager = manager
             overlayView = panel
+            clipBubbleView = clipBubble
         } catch (error: Exception) {
             Log.w(TAG, "Could not display floating controls", error)
         }
@@ -529,6 +553,28 @@ class CaptureService : Service() {
                 publishToGallery(output)
                 publishedFiles.remove(output.absolutePath)
                 output.delete()
+                if (durationSeconds == 30) {
+                    Handler(Looper.getMainLooper()).post {
+                        clipBubbleView?.apply {
+                            text = "✓"
+                            background = GradientDrawable().apply {
+                                shape = GradientDrawable.OVAL
+                                setColor(0xFF2E7D32.toInt())
+                                setStroke((2 * resources.displayMetrics.density).toInt(), 0xFFFFFFFF.toInt())
+                            }
+                        }
+                        Handler(Looper.getMainLooper()).postDelayed({
+                            clipBubbleView?.apply {
+                                text = "CLIP"
+                                background = GradientDrawable().apply {
+                                    shape = GradientDrawable.OVAL
+                                    setColor(0xFF6A1B9A.toInt())
+                                    setStroke((2 * resources.displayMetrics.density).toInt(), 0xFFFFFFFF.toInt())
+                                }
+                            }
+                        }, 1400L)
+                    }
+                }
                 showServiceMessage("Clipe de $durationSeconds segundos salvo na galeria.")
             } catch (error: Exception) {
                 Log.e(TAG, "Retroactive clip export failed", error)
@@ -554,6 +600,7 @@ class CaptureService : Service() {
         try { overlayManager?.removeView(view) } catch (_: Exception) { }
         overlayView = null
         overlayManager = null
+        clipBubbleView = null
     }
     private fun stopCapture() {
         if (!stopping.compareAndSet(false, true)) return
