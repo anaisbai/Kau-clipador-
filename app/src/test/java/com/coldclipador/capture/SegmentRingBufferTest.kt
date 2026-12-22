@@ -139,3 +139,58 @@ class SegmentRingBufferTest {
     private fun createSegmentFile(dir: java.io.File, name: String): java.io.File =
         java.io.File(dir, name).apply { writeBytes(byteArrayOf(1, 2, 3)) }
 }
+
+
+    @Test fun completeWindowReturnsOnlyWhenRequestedDurationIsCovered() {
+        val dir = Files.createTempDirectory("coldclip-complete-window").toFile()
+        try {
+            val ring = SegmentRingBuffer(dir, retentionSeconds = 300)
+            val start = System.currentTimeMillis()
+            val files = listOf("a.mp4", "b.mp4", "c.mp4").map { createSegmentFile(dir, it) }
+            ring.addSegment(SegmentRingBuffer.Segment(files[0], start, start + 10_000L))
+            ring.addSegment(SegmentRingBuffer.Segment(files[1], start + 10_000L, start + 20_000L))
+            ring.addSegment(SegmentRingBuffer.Segment(files[2], start + 20_000L, start + 30_000L))
+
+            val snapshot = ring.acquireCompleteWindow(start + 30_000L, 30)
+            assertEquals(3, snapshot.size)
+            snapshot.forEach { assertTrue(it.file.exists()) }
+            ring.releaseWindow(snapshot, start + 30_000L)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun completeWindowRejectsWarmupAndTimelineGaps() {
+        val dir = Files.createTempDirectory("coldclip-incomplete-window").toFile()
+        try {
+            val ring = SegmentRingBuffer(dir, retentionSeconds = 300)
+            val start = System.currentTimeMillis()
+            val first = createSegmentFile(dir, "first.mp4")
+            val second = createSegmentFile(dir, "second.mp4")
+            ring.addSegment(SegmentRingBuffer.Segment(first, start + 1_000L, start + 10_000L))
+            ring.addSegment(SegmentRingBuffer.Segment(second, start + 10_500L, start + 30_000L))
+
+            assertTrue(ring.acquireCompleteWindow(start + 30_000L, 30).isEmpty())
+            assertTrue(ring.acquireCompleteWindow(start + 30_000L, 20).isEmpty())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun completeWindowAllowsSmallBoundaryJitterWithinTolerance() {
+        val dir = Files.createTempDirectory("coldclip-window-tolerance").toFile()
+        try {
+            val ring = SegmentRingBuffer(dir, retentionSeconds = 300)
+            val start = System.currentTimeMillis()
+            val first = createSegmentFile(dir, "first.mp4")
+            val second = createSegmentFile(dir, "second.mp4")
+            ring.addSegment(SegmentRingBuffer.Segment(first, start, start + 10_000L))
+            ring.addSegment(SegmentRingBuffer.Segment(second, start + 10_050L, start + 20_000L))
+
+            val snapshot = ring.acquireCompleteWindow(start + 20_000L, 20, toleranceMs = 100L)
+            assertEquals(2, snapshot.size)
+            ring.releaseWindow(snapshot, start + 20_000L)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
