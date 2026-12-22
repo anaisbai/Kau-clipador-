@@ -163,19 +163,29 @@ class AudioCaptureEngine(
                     (microphoneRecord != null && microphone == null)
                 ) continue
 
+                val frameDurationUs = FRAME_SAMPLES * 1_000_000L / sampleRate
                 val inputIndex = encoder.dequeueInputBuffer(10_000)
-                if (inputIndex < 0) continue
-                val input = encoder.getInputBuffer(inputIndex) ?: continue
+                if (inputIndex < 0) {
+                    ptsUs += frameDurationUs
+                    continue
+                }
+                val input = encoder.getInputBuffer(inputIndex)
+                if (input == null) {
+                    encoder.queueInputBuffer(inputIndex, 0, 0, ptsUs, 0)
+                    ptsUs += frameDurationUs
+                    continue
+                }
                 input.clear()
                 val bytesNeeded = FRAME_SAMPLES * 2
                 if (input.remaining() < bytesNeeded) {
                     encoder.queueInputBuffer(inputIndex, 0, 0, ptsUs, 0)
+                    ptsUs += frameDurationUs
                     continue
                 }
                 Pcm16Mixer.mix(playback, microphone, mixedPcm)
                 for (sample in mixedPcm) input.putShort(sample)
                 encoder.queueInputBuffer(inputIndex, 0, bytesNeeded, ptsUs, 0)
-                ptsUs += FRAME_SAMPLES * 1_000_000L / sampleRate
+                ptsUs += frameDurationUs
             }
         } catch (error: InterruptedException) {
             Thread.currentThread().interrupt()
