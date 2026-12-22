@@ -19,6 +19,8 @@ import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.IBinder
+import android.os.Handler
+import android.os.Looper
 import android.view.Surface
 import android.view.WindowManager
 import android.view.Gravity
@@ -52,6 +54,8 @@ class CaptureService : Service() {
     private var muxerFinalized = false
     private var rollingWriter: RollingMp4SegmentWriter? = null
     private var segmentRing: SegmentRingBuffer? = null
+    @Volatile private var latestEncodedPtsUs = 0L
+    private val retroExporting = AtomicBoolean(false)
     @Volatile private var encoderReachedEos = false
     private var outputWidth = 0
     private var outputHeight = 0
@@ -214,6 +218,7 @@ class CaptureService : Service() {
                         val buffer = codec.getOutputBuffer(index)
                         if (buffer != null && info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
                             performance.onEncodedFrame(info.presentationTimeUs)
+                            latestEncodedPtsUs = info.presentationTimeUs
                         }
                         if (buffer != null && info.size > 0 && muxerStarted) {
                             buffer.position(info.offset)
@@ -284,6 +289,22 @@ class CaptureService : Service() {
             text = "Parar e salvar"
             setOnClickListener { stopCapture() }
         })
+        panel.addView(Button(this).apply {
+            text = "Salvar últimos 30 segundos"
+            setOnClickListener { exportRetroactiveClip(30) }
+        })
+        panel.addView(Button(this).apply {
+            text = "Salvar último 1 minuto"
+            setOnClickListener { exportRetroactiveClip(60) }
+        })
+        panel.addView(Button(this).apply {
+            text = "Salvar últimos 2 minutos"
+            setOnClickListener { exportRetroactiveClip(120) }
+        })
+        panel.addView(Button(this).apply {
+            text = "Salvar últimos 5 minutos"
+            setOnClickListener { exportRetroactiveClip(300) }
+        })
         val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, type,
@@ -292,6 +313,52 @@ class CaptureService : Service() {
         ).apply { gravity = Gravity.TOP or Gravity.END; x = 12; y = 180 }
         try { manager.addView(panel, params); overlayManager = manager; overlayView = panel }
         catch (error: Exception) { Log.w(TAG, "Could not display floating controls", error) }
+    }
+
+    private fun exportRetroactiveClip(durationSeconds: Int) {
+        val ring = segmentRing
+        val writer = rollingWriter
+        if (ring == null || writer == null || stopping.get()) {
+            showServiceMessage("O buffer ainda está iniciando.")
+            return
+        }
+        if (!retroExporting.compareAndSet(false, true)) {
+            showServiceMessage("Já existe um clipe sendo salvo.")
+            return
+        }
+        Thread({
+            var snapshot: List<SegmentRingBuffer.Segment> = emptyList()
+            try {
+                if (!writer.checkpointAtNextKeyFrame()) {
+                    error("Não foi possível fechar um segmento no próximo quadro-chave.")
+                }
+                val endMs = latestEncodedPtsUs / 1_000L
+                snapshot = ring.acquireCompleteWindow(endMs, durationSeconds)
+                if (snapshot.isEmpty()) {
+                    error("O buffer ainda não tem $durationSeconds segundos contínuos. Continue gravando.")
+                }
+                val output = File(cacheDir, "coldclip_retro_${System.currentTimeMillis()}.mp4")
+                RetroClipExporter().export(snapshot, endMs, output)
+                publishToGallery(output)
+                output.delete()
+                showServiceMessage("Clipe de $durationSeconds segundos salvo na galeria.")
+            } catch (error: Exception) {
+                Log.e(TAG, "Retroactive clip export failed", error)
+                showServiceMessage(error.message ?: "Não foi possível salvar o clipe.")
+            } finally {
+                if (snapshot.isNotEmpty()) {
+                    val nowMs = latestEncodedPtsUs / 1_000L
+                    ring.releaseWindow(snapshot, nowMs)
+                }
+                retroExporting.set(false)
+            }
+        }, "ColdClip-RetroExport").start()
+    }
+
+    private fun showServiceMessage(message: String) {
+        Handler(Looper.getMainLooper()).post {
+            android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun removeFloatingControls() {
