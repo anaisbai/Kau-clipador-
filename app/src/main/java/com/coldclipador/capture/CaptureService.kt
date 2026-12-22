@@ -221,7 +221,14 @@ class CaptureService : Service() {
                 val sampleInfo = MediaCodec.BufferInfo().apply {
                     set(0, sample.bytes.size, sample.pts, sample.flags)
                 }
-                muxer!!.writeSampleData(target, ByteBuffer.wrap(sample.bytes), sampleInfo)
+                val sampleBuffer = ByteBuffer.wrap(sample.bytes)
+                muxer!!.writeSampleData(target, sampleBuffer, sampleInfo)
+                if (!sample.audio) {
+                    val rollingInfo = MediaCodec.BufferInfo().apply {
+                        set(0, sample.bytes.size, sample.pts, sample.flags)
+                    }
+                    rollingWriter?.write(ByteBuffer.wrap(sample.bytes), rollingInfo)
+                }
             }
             pending.clear()
             pendingBytes = 0
