@@ -53,6 +53,7 @@ class CaptureService : Service() {
     @Volatile private var encoderReachedEos = false
     private var outputWidth = 0
     private var outputHeight = 0
+    private var outputFps = 30
     private var overlayManager: WindowManager? = null
     private var overlayView: View? = null
     @Volatile private var manuallyPaused = false
@@ -126,6 +127,7 @@ class CaptureService : Service() {
         require(fps in 30..60 && bitrate in 1_000_000..80_000_000)
         outputWidth = width
         outputHeight = height
+        outputFps = fps
 
         val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         val activeProjection = manager.getMediaProjection(resultCode, resultData)
@@ -176,7 +178,7 @@ class CaptureService : Service() {
     private fun drainEncoder(codec: MediaCodec) {
         val info = MediaCodec.BufferInfo()
         var idleAfterStop = 0
-        val performance = CapturePerformanceMonitor(30)
+        val performance = CapturePerformanceMonitor(outputFps)
         try {
             // Keep draining after stop is requested until the encoder emits EOS;
             // otherwise the final MP4 samples can be lost.
@@ -201,7 +203,7 @@ class CaptureService : Service() {
                     }
                     index >= 0 -> {
                         val buffer = codec.getOutputBuffer(index)
-                        if (buffer != null && info.size > 0) {
+                        if (buffer != null && info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
                             performance.onEncodedFrame(info.presentationTimeUs)
                         }
                         if (buffer != null && info.size > 0 && muxerStarted) {
