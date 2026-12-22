@@ -270,17 +270,38 @@ class MainActivity : Activity() {
         val bitrate = preferences.getInt("bitrate_mbps", legacyBitrate)
             .coerceIn(4, 100) * 1_000_000
 
-        val supportedEncoder = try {
-            EncoderCapabilityChecker.findSupportedAvcEncoder(
-                outputWidth, outputHeight, fps, bitrate
-            )
-        } catch (error: Exception) {
-            null
+        // Preserve resolution and FPS; only lower bitrate if the codec rejects it.
+        var supportedEncoder = try {
+            EncoderCapabilityChecker.findSupportedAvcEncoder(outputWidth, outputHeight, fps, bitrate)
+        } catch (error: Exception) { null }
+        if (supportedEncoder == null) {
+            for (candidateMbps in (bitrate / 1_000_000 - 1) downTo 4) {
+                supportedEncoder = try {
+                    EncoderCapabilityChecker.findSupportedAvcEncoder(
+                        outputWidth, outputHeight, fps, candidateMbps * 1_000_000
+                    )
+                } catch (error: Exception) { null }
+                if (supportedEncoder != null) break
+            }
         }
         if (supportedEncoder == null) {
-            statusLabel?.text = "Este aparelho não confirmou suporte para essa resolução, FPS e bitrate."
-            Toast.makeText(this, "Escolha uma configuração compatível com o encoder.", Toast.LENGTH_LONG).show()
+            statusLabel?.text = "O aparelho não confirmou suporte para essa resolução e FPS."
+            Toast.makeText(
+                this,
+                "O encoder não confirmou essa resolução e FPS. Nenhuma gravação foi iniciada.",
+                Toast.LENGTH_LONG
+            ).show()
             return
+        }
+        val acceptedBitrate = supportedEncoder.bitrate
+        if (acceptedBitrate != bitrate) {
+            preferences.edit().putInt("bitrate_mbps", acceptedBitrate / 1_000_000).apply()
+            Toast.makeText(
+                this,
+                "Resolução e FPS mantidos. Bitrate ajustado para " +
+                    "${acceptedBitrate / 1_000_000} Mbps, aceito pelo encoder.",
+                Toast.LENGTH_LONG
+            ).show()
         }
 
         val serviceIntent = Intent(this, CaptureService::class.java).apply {
@@ -290,7 +311,7 @@ class MainActivity : Activity() {
             putExtra(CaptureService.EXTRA_WIDTH, outputWidth)
             putExtra(CaptureService.EXTRA_HEIGHT, outputHeight)
             putExtra(CaptureService.EXTRA_FPS, fps)
-            putExtra(CaptureService.EXTRA_BITRATE, bitrate)
+            putExtra(CaptureService.EXTRA_BITRATE, acceptedBitrate)
             putExtra(CaptureService.EXTRA_CODEC_NAME, supportedEncoder.codecName)
             val audioMode = when (preferences.getString("audio_mode", "Interno")) {
                 "Microfone" -> AudioMode.MICROPHONE
