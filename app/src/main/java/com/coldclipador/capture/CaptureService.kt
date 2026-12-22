@@ -176,6 +176,7 @@ class CaptureService : Service() {
     private fun drainEncoder(codec: MediaCodec) {
         val info = MediaCodec.BufferInfo()
         var idleAfterStop = 0
+        val performance = CapturePerformanceMonitor(30)
         try {
             // Keep draining after stop is requested until the encoder emits EOS;
             // otherwise the final MP4 samples can be lost.
@@ -200,6 +201,9 @@ class CaptureService : Service() {
                     }
                     index >= 0 -> {
                         val buffer = codec.getOutputBuffer(index)
+                        if (buffer != null && info.size > 0) {
+                            performance.onEncodedFrame(info.presentationTimeUs)
+                        }
                         if (buffer != null && info.size > 0 && muxerStarted) {
                             buffer.position(info.offset)
                             buffer.limit(info.offset + info.size)
@@ -217,6 +221,8 @@ class CaptureService : Service() {
         } catch (error: Exception) {
             Log.e(TAG, "MP4 encoding failed", error)
         } finally {
+            val stats = performance.snapshot()
+            Log.i(TAG, "Encoder output: frames=${stats.encodedFrames}, avgFps=${stats.averageFps}, maxGapUs=${stats.maxFrameGapUs}, largeGaps=${stats.gapsOverOneFrame}")
             finishResources()
         }
     }
