@@ -158,14 +158,14 @@ class SegmentRingBufferTest {
         }
     }
 
-    @Test fun completeWindowRejectsWarmupAndTimelineGaps() {
+    @Test fun completeWindowRejectsTimelineGaps() {
         val dir = Files.createTempDirectory("coldclip-incomplete-window").toFile()
         try {
             val ring = SegmentRingBuffer(dir, retentionSeconds = 300)
             val start = System.currentTimeMillis()
             val first = createSegmentFile(dir, "first.mp4")
             val second = createSegmentFile(dir, "second.mp4")
-            ring.addSegment(SegmentRingBuffer.Segment(first, start + 1_000L, start + 10_000L))
+            ring.addSegment(SegmentRingBuffer.Segment(first, start, start + 10_000L))
             ring.addSegment(SegmentRingBuffer.Segment(second, start + 10_500L, start + 30_000L))
 
             assertTrue(ring.acquireCompleteWindow(start + 30_000L, 30).isEmpty())
@@ -192,4 +192,18 @@ class SegmentRingBufferTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test fun completeWindowRejectsBufferThatHasNotWarmedUp() {
+        val dir = Files.createTempDirectory("coldclip-buffer-warmup").toFile()
+        try {
+            val ring = SegmentRingBuffer(dir, retentionSeconds = 300)
+            val start = System.currentTimeMillis()
+            val first = createSegmentFile(dir, "warmup.mp4")
+            ring.addSegment(SegmentRingBuffer.Segment(first, start + 1_000L, start + 30_000L))
+            assertTrue(ring.acquireCompleteWindow(start + 30_000L, 30).isEmpty())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
 }
