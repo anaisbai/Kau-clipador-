@@ -253,16 +253,17 @@ class MainActivity : Activity() {
         val metrics = DisplayMetrics()
         @Suppress("DEPRECATION")
         windowManager.defaultDisplay.getRealMetrics(metrics)
-        val sourceLong = maxOf(metrics.widthPixels, metrics.heightPixels)
-        val sourceShort = minOf(metrics.widthPixels, metrics.heightPixels)
-        val selectedShort = when (preferences.getString("resolution", "480p")) {
+        // Use standard landscape 16:9 encoder sizes for the selected quality.
+        // Deriving width from a 20:9 phone panel (for example 1600x720) can
+        // make a valid 720p60 profile look unsupported to the device encoder.
+        val selectedHeight = when (preferences.getString("resolution", "480p")) {
             "720p" -> 720
             "1080p" -> 1080
             "2K" -> 1440
             else -> 480
         }
-        val outputHeight = selectedShort
-        val outputWidth = ((selectedShort.toDouble() * sourceLong / sourceShort).toInt() / 2) * 2
+        val outputHeight = selectedHeight
+        val outputWidth = selectedHeight * 16 / 9
         val fps = preferences.getString("fps", "30")?.toIntOrNull() ?: 30
         val legacyBitrate = (preferences.getString("bitrate", "4 Mbps") ?: "4 Mbps")
             .substringBefore(" ").toIntOrNull() ?: 4
