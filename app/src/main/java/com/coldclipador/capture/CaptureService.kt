@@ -55,6 +55,14 @@ class CaptureService : Service() {
                 stopCapture()
                 return START_NOT_STICKY
             }
+            ACTION_PAUSE -> {
+                pauseManualCapture()
+                return START_NOT_STICKY
+            }
+            ACTION_RESUME -> {
+                resumeManualCapture()
+                return START_NOT_STICKY
+            }
             ACTION_START -> {
                 if (projection != null) return START_NOT_STICKY
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -202,6 +210,20 @@ class CaptureService : Service() {
         }
     }
 
+    /** Disconnect/reconnect the display surface without destroying the active encoder. */
+    @Synchronized
+    private fun pauseManualCapture() {
+        if (stopping.get()) return
+        virtualDisplay?.setSurface(null)
+    }
+
+    @Synchronized
+    private fun resumeManualCapture() {
+        if (stopping.get()) return
+        val surface = inputSurface ?: return
+        virtualDisplay?.setSurface(surface)
+    }
+
     private fun stopCapture() {
         if (!stopping.compareAndSet(false, true)) return
         virtualDisplay?.release()
@@ -319,6 +341,8 @@ class CaptureService : Service() {
     companion object {
         const val ACTION_START = "com.coldclipador.action.START_CAPTURE"
         const val ACTION_STOP = "com.coldclipador.action.STOP_CAPTURE"
+        const val ACTION_PAUSE = "com.coldclipador.action.PAUSE_CAPTURE"
+        const val ACTION_RESUME = "com.coldclipador.action.RESUME_CAPTURE"
         const val EXTRA_RESULT_CODE = "projection_result_code"
         const val EXTRA_RESULT_DATA = "projection_result_data"
         const val EXTRA_WIDTH = "capture_width"
