@@ -13,6 +13,7 @@ import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
+import java.nio.ByteBuffer
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.media.projection.MediaProjection
@@ -53,6 +54,9 @@ class CaptureService : Service() {
     private var muxerStarted = false
     private var muxerFinalized = false
     private var rollingWriter: RollingMp4SegmentWriter? = null
+    private var audioEngine: AudioCaptureEngine? = null
+    private var audioTrackIndex = -1
+    private var audioMode = AudioMode.INTERNAL
     private var segmentRing: SegmentRingBuffer? = null
     @Volatile private var latestEncodedPtsUs = 0L
     private val retroExporting = AtomicBoolean(false)
@@ -82,11 +86,17 @@ class CaptureService : Service() {
             }
             ACTION_START -> {
                 if (projection != null) return START_NOT_STICKY
+                audioMode = try { AudioMode.valueOf(intent.getStringExtra(EXTRA_AUDIO_MODE) ?: AudioMode.INTERNAL.name) }
+                    catch (_: Exception) { AudioMode.INTERNAL }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val foregroundTypes = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or
+                        if (audioMode == AudioMode.MICROPHONE || audioMode == AudioMode.INTERNAL_AND_MICROPHONE) {
+                            ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                        } else 0
                     startForeground(
                         NOTIFICATION_ID,
                         buildNotification(),
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+                        foregroundTypes
                     )
                 } else {
                     startForeground(NOTIFICATION_ID, buildNotification())
@@ -139,6 +149,11 @@ class CaptureService : Service() {
         val activeProjection = manager.getMediaProjection(resultCode, resultData)
             ?: error("MediaProjection authorization was not granted")
         projection = activeProjection
+        audioEngine = AudioCaptureEngine(activeProjection, audioMode) { error ->
+            Log.e(TAG, "Audio capture input failed", error)
+            showServiceMessage("Falha na captura de áudio: ${error.message ?: "erro"}")
+        }
+        audioEngine!!.start()
         activeProjection.registerCallback(object : MediaProjection.Callback() {
             override fun onStop() {
                 stopCapture()
@@ -182,66 +197,136 @@ class CaptureService : Service() {
     }
 
     private fun drainEncoder(codec: MediaCodec) {
+        val audioCodec = audioEngine?.encoder ?: error("AAC encoder unavailable")
         val info = MediaCodec.BufferInfo()
+        val audioInfo = MediaCodec.BufferInfo()
+        var videoFormat: MediaFormat? = null
+        var audioFormat: MediaFormat? = null
+        var videoEos = false
+        var audioEos = false
         var idleAfterStop = 0
+        data class PendingSample(val audio: Boolean, val bytes: ByteArray, val pts: Long, val flags: Int)
+        val pending = mutableListOf<PendingSample>()
+        var pendingBytes = 0
         val performance = CapturePerformanceMonitor(outputFps)
+
+        fun startMuxerIfReady() {
+            if (muxerStarted || videoFormat == null || audioFormat == null) return
+            trackIndex = muxer!!.addTrack(videoFormat!!)
+            audioTrackIndex = muxer!!.addTrack(audioFormat!!)
+            muxer!!.start()
+            muxerStarted = true
+            pending.sortedBy { it.pts }.forEach { sample ->
+                val target = if (sample.audio) audioTrackIndex else trackIndex
+                val sampleInfo = MediaCodec.BufferInfo().apply {
+                    set(0, sample.bytes.size, sample.pts, sample.flags)
+                }
+                muxer!!.writeSampleData(target, ByteBuffer.wrap(sample.bytes), sampleInfo)
+            }
+            pending.clear()
+            pendingBytes = 0
+        }
+
+        fun writeOrQueue(isAudio: Boolean, buffer: ByteBuffer, sampleInfo: MediaCodec.BufferInfo) {
+            if (sampleInfo.size <= 0 || sampleInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) return
+            val copy = ByteArray(sampleInfo.size)
+            val duplicate = buffer.duplicate()
+            duplicate.position(sampleInfo.offset)
+            duplicate.limit(sampleInfo.offset + sampleInfo.size)
+            duplicate.get(copy)
+            if (!muxerStarted) {
+                pendingBytes += copy.size
+                check(pendingBytes <= MAX_PENDING_MUXER_BYTES) {
+                    "Audio/video encoders did not become ready in time"
+                }
+                pending += PendingSample(isAudio, copy, sampleInfo.presentationTimeUs, sampleInfo.flags)
+            } else {
+                val target = if (isAudio) audioTrackIndex else trackIndex
+                val outInfo = MediaCodec.BufferInfo().apply {
+                    set(0, copy.size, sampleInfo.presentationTimeUs, sampleInfo.flags)
+                }
+                muxer!!.writeSampleData(target, ByteBuffer.wrap(copy), outInfo)
+            }
+        }
+
         try {
-            // Keep draining after stop is requested until the encoder emits EOS;
-            // otherwise the final MP4 samples can be lost.
-            while (true) {
-                val index = codec.dequeueOutputBuffer(info, 10_000)
-                when {
-                    index == MediaCodec.INFO_TRY_AGAIN_LATER -> {
-                        if (stopping.get()) {
-                            idleAfterStop++
-                            check(idleAfterStop <= MAX_IDLE_DRAINS_AFTER_STOP) {
-                                "Encoder did not emit end-of-stream after stop"
+            while (!videoEos || !audioEos) {
+                var madeProgress = false
+                if (!videoEos) {
+                    val index = codec.dequeueOutputBuffer(info, 5_000)
+                    when {
+                        index == MediaCodec.INFO_TRY_AGAIN_LATER -> Unit
+                        index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                            check(videoFormat == null) { "Video output format changed more than once" }
+                            videoFormat = codec.outputFormat
+                            val segmentDirectory = getExternalFilesDir("retro_segments")
+                                ?: File(filesDir, "retro_segments")
+                            segmentDirectory.listFiles()?.forEach { stale ->
+                                if (stale.isFile && stale.name.startsWith("retro_")) stale.delete()
                             }
-                        } else {
-                            idleAfterStop = 0
+                            val ring = SegmentRingBuffer(segmentDirectory, retentionSeconds = 300, maxSegments = 512)
+                            segmentRing = ring
+                            rollingWriter = RollingMp4SegmentWriter(
+                                segmentDirectory, segmentDurationUs = 5_000_000L
+                            ) { segment ->
+                                ring.addSegment(segment)
+                                Log.d(TAG, "Retro buffer segment finalized: ${segment.file.name}")
+                            }.also { it.start(videoFormat!!) }
+                            startMuxerIfReady()
+                            madeProgress = true
                         }
-                    }
-                    index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                        check(!muxerStarted) { "Encoder output format changed more than once" }
-                        trackIndex = muxer!!.addTrack(codec.outputFormat)
-                        val segmentDirectory = getExternalFilesDir("retro_segments")
-                            ?: File(filesDir, "retro_segments")
-                        // Remove stale segments left by a previous process that was killed.
-                        segmentDirectory.listFiles()?.forEach { stale ->
-                            if (stale.isFile && stale.name.startsWith("retro_")) stale.delete()
-                        }
-                        val ring = SegmentRingBuffer(segmentDirectory, retentionSeconds = 300, maxSegments = 512)
-                        segmentRing = ring
-                        rollingWriter = RollingMp4SegmentWriter(segmentDirectory, segmentDurationUs = 5_000_000L) { segment ->
-                            ring.addSegment(segment)
-                            Log.d(TAG, "Retro buffer segment finalized: ${segment.file.name}")
-                        }.also { it.start(codec.outputFormat) }
-                        muxer!!.start()
-                        muxerStarted = true
-                    }
-                    index >= 0 -> {
-                        val buffer = codec.getOutputBuffer(index)
-                        if (buffer != null && info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
-                            performance.onEncodedFrame(info.presentationTimeUs)
-                            latestEncodedPtsUs = info.presentationTimeUs
-                        }
-                        if (buffer != null && info.size > 0 && muxerStarted) {
-                            buffer.position(info.offset)
-                            buffer.limit(info.offset + info.size)
-                            muxer!!.writeSampleData(trackIndex, buffer, info)
-                            rollingWriter?.write(buffer, info)
-                        }
-                        val endOfStream = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
-                        codec.releaseOutputBuffer(index, false)
-                        if (endOfStream) {
-                            encoderReachedEos = true
-                            break
+                        index >= 0 -> {
+                            val buffer = codec.getOutputBuffer(index)
+                            if (buffer != null && info.size > 0 &&
+                                info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0
+                            ) {
+                                performance.onEncodedFrame(info.presentationTimeUs)
+                                latestEncodedPtsUs = info.presentationTimeUs
+                                writeOrQueue(false, buffer, info)
+                                if (muxerStarted) rollingWriter?.write(buffer, info)
+                            }
+                            videoEos = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
+                            codec.releaseOutputBuffer(index, false)
+                            madeProgress = true
                         }
                     }
                 }
+
+                if (!audioEos) {
+                    val audioIndex = audioCodec.dequeueOutputBuffer(audioInfo, 0)
+                    when {
+                        audioIndex == MediaCodec.INFO_TRY_AGAIN_LATER -> Unit
+                        audioIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                            check(audioFormat == null) { "Audio output format changed more than once" }
+                            audioFormat = audioCodec.outputFormat
+                            startMuxerIfReady()
+                            madeProgress = true
+                        }
+                        audioIndex >= 0 -> {
+                            val audioBuffer = audioCodec.getOutputBuffer(audioIndex)
+                            if (audioBuffer != null && audioInfo.size > 0) {
+                                writeOrQueue(true, audioBuffer, audioInfo)
+                            }
+                            audioEos = audioInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
+                            audioCodec.releaseOutputBuffer(audioIndex, false)
+                            madeProgress = true
+                        }
+                    }
+                }
+
+                if (stopping.get() && !madeProgress) {
+                    idleAfterStop++
+                    check(idleAfterStop <= MAX_IDLE_DRAINS_AFTER_STOP) {
+                        "Audio/video encoders did not emit end-of-stream after stop"
+                    }
+                } else if (madeProgress) {
+                    idleAfterStop = 0
+                }
             }
+            check(muxerStarted) { "Audio/video muxer did not receive both encoder formats" }
+            encoderReachedEos = true
         } catch (error: Exception) {
-            Log.e(TAG, "MP4 encoding failed", error)
+            Log.e(TAG, "Audio/video MP4 encoding failed", error)
         } finally {
             val stats = performance.snapshot()
             Log.i(TAG, "Encoder output: frames=${stats.encodedFrames}, avgFps=${stats.averageFps}, maxGapUs=${stats.maxFrameGapUs}, largeGaps=${stats.gapsOverOneFrame}")
@@ -377,6 +462,9 @@ class CaptureService : Service() {
         if (!stopping.compareAndSet(false, true)) return
         virtualDisplay?.release()
         virtualDisplay = null
+        try { audioEngine?.signalEndOfInput() } catch (error: Exception) {
+            Log.w(TAG, "Could not signal AAC end of stream", error)
+        }
         try {
             encoder?.signalEndOfInputStream()
         } catch (error: Exception) {
@@ -394,6 +482,8 @@ class CaptureService : Service() {
         try { encoder?.stop() } catch (_: Exception) { }
         try { encoder?.release() } catch (_: Exception) { }
         encoder = null
+        try { audioEngine?.stop() } catch (_: Exception) { }
+        audioEngine = null
         try { inputSurface?.release() } catch (_: Exception) { }
         inputSurface = null
         try {
@@ -506,9 +596,11 @@ class CaptureService : Service() {
         const val EXTRA_FPS = "capture_fps"
         const val EXTRA_BITRATE = "capture_bitrate"
         const val EXTRA_CODEC_NAME = "capture_codec_name"
+        const val EXTRA_AUDIO_MODE = "capture_audio_mode"
         private val publishedFiles = java.util.Collections.synchronizedSet(mutableSetOf<String>())
         private const val NOTIFICATION_ID = 4102
         private const val MAX_IDLE_DRAINS_AFTER_STOP = 1_000
+        private const val MAX_PENDING_MUXER_BYTES = 8 * 1024 * 1024
         private const val TAG = "ColdClipCapture"
     }
 }
