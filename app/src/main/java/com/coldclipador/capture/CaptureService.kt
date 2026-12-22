@@ -471,11 +471,16 @@ class CaptureService : Service() {
         if (!stopping.compareAndSet(false, true)) return
         virtualDisplay?.release()
         virtualDisplay = null
-        Thread({
-            try { audioEngine?.signalEndOfInput() } catch (error: Exception) {
-                Log.w(TAG, "Could not signal AAC end of stream", error)
-            }
-        }, "ColdClip-AudioStop").start()
+        if (drainThread != null) {
+            Thread({
+                try { audioEngine?.signalEndOfInput() } catch (error: Exception) {
+                    Log.w(TAG, "Could not signal AAC end of stream", error)
+                }
+            }, "ColdClip-AudioStop").start()
+        } else {
+            try { audioEngine?.stop() } catch (_: Exception) { }
+            audioEngine = null
+        }
         try {
             encoder?.signalEndOfInputStream()
         } catch (error: Exception) {
