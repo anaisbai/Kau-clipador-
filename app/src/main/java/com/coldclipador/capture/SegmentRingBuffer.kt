@@ -100,15 +100,12 @@ class SegmentRingBuffer(
         // candidates are protected, temporarily exceed the limit rather than
         // deleting footage that an export is currently reading.
         while (segments.size > maxSegments) {
-            // A protected export may hold the oldest segment. Keep it, but still
-            // evict the next-oldest unprotected segment instead of stopping early.
-            val candidateIndex = segments.indexOfFirst {
-                it.file.canonicalPath !in protectedPaths
-            }
-            if (candidateIndex < 0) break
-            val candidate = segments[candidateIndex]
-            if (candidate.file.exists() && !candidate.file.delete()) break
-            segments.removeAt(candidateIndex)
+            // Keep newer footage when an export protects the oldest segment.
+            // Temporarily exceeding the limit is safer than deleting the live window.
+            val oldest = segments.firstOrNull() ?: break
+            if (oldest.file.canonicalPath in protectedPaths) break
+            if (oldest.file.exists() && !oldest.file.delete()) break
+            segments.removeAt(0)
         }
     }
 }
