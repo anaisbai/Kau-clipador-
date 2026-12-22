@@ -515,7 +515,13 @@ class CaptureService : Service() {
             overlayView = panel
             clipBubbleView = clipBubble
         } catch (error: Exception) {
-            Log.w(TAG, "Could not display floating controls", error)
+            Log.e(TAG, "Could not display floating controls; REC and CLIP are unavailable", error)
+            overlayView = null
+            overlayManager = null
+            clipBubbleView = null
+            showServiceMessage(
+                "Não foi possível mostrar as bolhas. Verifique a permissão 'Sobrepor a outros apps' do Cold Clipador."
+            )
         }
     }
 
