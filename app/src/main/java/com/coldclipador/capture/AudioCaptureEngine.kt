@@ -160,6 +160,9 @@ class AudioCaptureEngine(
                 if ((playbackRecord != null && playback == null) ||
                     (microphoneRecord != null && microphone == null)
                 ) continue
+                Pcm16Mixer.mix(playback, microphone, mixedPcm)
+                if (playback != null) playbackQueue.recycle(playback)
+                if (microphone != null) microphoneQueue.recycle(microphone)
 
                 val frameDurationUs = FRAME_SAMPLES * 1_000_000L / sampleRate
                 val inputIndex = encoder.dequeueInputBuffer(10_000)
@@ -180,9 +183,6 @@ class AudioCaptureEngine(
                     ptsUs += frameDurationUs
                     continue
                 }
-                Pcm16Mixer.mix(playback, microphone, mixedPcm)
-                if (playback != null) playbackQueue.recycle(playback)
-                if (microphone != null) microphoneQueue.recycle(microphone)
                 for (sample in mixedPcm) input.putShort(sample)
                 encoder.queueInputBuffer(inputIndex, 0, bytesNeeded, ptsUs, 0)
                 ptsUs += frameDurationUs
