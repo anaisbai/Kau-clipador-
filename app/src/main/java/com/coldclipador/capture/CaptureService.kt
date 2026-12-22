@@ -432,32 +432,22 @@ class CaptureService : Service() {
             textSize = 12f
             gravity = Gravity.CENTER
         })
-        controls.addView(Button(this).apply {
-            text = "Pausar"
+        val pauseResumeButton = Button(this).apply {
+            text = if (manuallyPaused) "Continuar" else "Pausar"
             setOnClickListener {
-                if (manuallyPaused) resumeManualCapture() else pauseManualCapture()
-                text = if (manuallyPaused) "Retomar" else "Pausar"
+                if (manuallyPaused) {
+                    resumeManualCapture()
+                    text = "Pausar"
+                } else {
+                    pauseManualCapture()
+                    text = "Continuar"
+                }
             }
-        })
+        }
+        controls.addView(pauseResumeButton)
         controls.addView(Button(this).apply {
-            text = "Parar e salvar"
+            text = "Parar e salvar na galeria"
             setOnClickListener { stopCapture() }
-        })
-        controls.addView(Button(this).apply {
-            text = "Salvar últimos 30 segundos"
-            setOnClickListener { exportRetroactiveClip(30) }
-        })
-        controls.addView(Button(this).apply {
-            text = "Salvar último 1 minuto"
-            setOnClickListener { exportRetroactiveClip(60) }
-        })
-        controls.addView(Button(this).apply {
-            text = "Salvar últimos 2 minutos"
-            setOnClickListener { exportRetroactiveClip(120) }
-        })
-        controls.addView(Button(this).apply {
-            text = "Salvar últimos 5 minutos"
-            setOnClickListener { exportRetroactiveClip(300) }
         })
         panel.addView(controls)
 
@@ -480,40 +470,44 @@ class CaptureService : Service() {
             controls.visibility = if (controls.visibility == View.VISIBLE) View.GONE else View.VISIBLE
         }
         clipBubble.setOnClickListener { exportRetroactiveClip(30) }
-        var downX = 0f
-        var downY = 0f
-        var startX = 0
-        var startY = 0
-        var moved = false
-        bubble.setOnTouchListener { _, event ->
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    downX = event.rawX
-                    downY = event.rawY
-                    startX = params.x
-                    startY = params.y
-                    moved = false
-                    true
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    val dx = event.rawX - downX
-                    val dy = event.rawY - downY
-                    if (kotlin.math.abs(dx) > 6f || kotlin.math.abs(dy) > 6f) moved = true
-                    if (moved) {
-                        params.x = (startX - dx).toInt().coerceAtLeast(0)
-                        params.y = (startY + dy).toInt().coerceAtLeast(0)
-                        try { manager.updateViewLayout(panel, params) } catch (_: Exception) { }
+        fun makeBubbleDraggable(view: View) {
+            var downX = 0f
+            var downY = 0f
+            var startX = 0
+            var startY = 0
+            var moved = false
+            view.setOnTouchListener { _, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        downX = event.rawX
+                        downY = event.rawY
+                        startX = params.x
+                        startY = params.y
+                        moved = false
+                        true
                     }
-                    true
+                    MotionEvent.ACTION_MOVE -> {
+                        val dx = event.rawX - downX
+                        val dy = event.rawY - downY
+                        if (kotlin.math.abs(dx) > 6f || kotlin.math.abs(dy) > 6f) moved = true
+                        if (moved) {
+                            params.x = (startX - dx).toInt().coerceAtLeast(0)
+                            params.y = (startY + dy).toInt().coerceAtLeast(0)
+                            try { manager.updateViewLayout(panel, params) } catch (_: Exception) { }
+                        }
+                        true
+                    }
+                    MotionEvent.ACTION_UP -> {
+                        if (!moved) view.performClick()
+                        true
+                    }
+                    MotionEvent.ACTION_CANCEL -> true
+                    else -> false
                 }
-                MotionEvent.ACTION_UP -> {
-                    if (!moved) bubble.performClick()
-                    true
-                }
-                MotionEvent.ACTION_CANCEL -> true
-                else -> false
             }
         }
+        makeBubbleDraggable(bubble)
+        makeBubbleDraggable(clipBubble)
 
         try {
             manager.addView(panel, params)
