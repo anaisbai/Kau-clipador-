@@ -46,7 +46,7 @@ class SegmentRingBufferTest {
             assertFalse(newerFile.exists())
             assertEquals(1, ring.count())
 
-            ring.releaseWindow(snapshot)
+            ring.releaseWindow(snapshot, System.currentTimeMillis())
             assertTrue(protectedFile.exists())
         } finally {
             dir.deleteRecursively()
