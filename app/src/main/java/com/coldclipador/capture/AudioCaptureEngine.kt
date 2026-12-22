@@ -25,6 +25,7 @@ class AudioCaptureEngine(
     private val onFailure: (Throwable) -> Unit = {}
 ) {
     private val running = AtomicBoolean(false)
+    @Volatile private var paused = false
     private val playbackQueue = ArrayBlockingQueue<ShortArray>(12)
     private val microphoneQueue = ArrayBlockingQueue<ShortArray>(12)
     private val readerThreads = mutableListOf<Thread>()
@@ -141,7 +142,14 @@ class AudioCaptureEngine(
         var ptsUs = System.nanoTime() / 1_000L
         try {
             while (running.get()) {
-                val playback = if (playbackRecord != null) playbackQueue.poll(100, TimeUnit.MILLISECONDS) else null
+                if (paused) {
+                    playbackQueue.clear()
+                    microphoneQueue.clear()
+                    ptsUs = System.nanoTime() / 1_000L
+                    Thread.sleep(10)
+                    continue
+                }
+                val playback = if (playbackRecord != null playbackQueue.poll(100, TimeUnit.MILLISECONDS) else null
                 val microphone = if (microphoneRecord != null) microphoneQueue.poll(100, TimeUnit.MILLISECONDS) else null
                 if ((playbackRecord != null && playback == null) ||
                     (microphoneRecord != null && microphone == null)
@@ -173,6 +181,14 @@ class AudioCaptureEngine(
             Thread.currentThread().interrupt()
         } catch (error: Throwable) {
             if (running.get()) onFailure(error)
+        }
+    }
+
+    fun setPaused(value: Boolean) {
+        paused = value
+        if (!value) {
+            playbackQueue.clear()
+            microphoneQueue.clear()
         }
     }
 
