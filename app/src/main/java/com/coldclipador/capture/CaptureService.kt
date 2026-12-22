@@ -150,7 +150,7 @@ class CaptureService : Service() {
         val activeProjection = manager.getMediaProjection(resultCode, resultData)
             ?: error("MediaProjection authorization was not granted")
         projection = activeProjection
-        audioEngine = AudioCaptureEngine(activeProjection, audioMode) { error ->
+        audioEngine = AudioCaptureEngine(this, activeProjection, audioMode) { error ->
             Log.e(TAG, "Audio capture input failed", error)
             showServiceMessage("Falha na captura de áudio: ${error.message ?: "erro"}")
         }
