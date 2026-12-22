@@ -53,8 +53,13 @@ class CaptureConfigTest {
             CaptureConfig(videoBitrate = 999_999)
         }
         org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
-            CaptureConfig(videoBitrate = 80_000_001)
+            CaptureConfig(videoBitrate = 100_000_001)
         }
+    }
+
+    @Test fun acceptsBitrateAtBothEndsOfFourToOneHundredMbpsRange() {
+        assertEquals(4_000_000, CaptureConfig(videoBitrate = 4_000_000).videoBitrate)
+        assertEquals(100_000_000, CaptureConfig(videoBitrate = 100_000_000).videoBitrate)
     }
 
     @Test fun rejectsSavedClipLimitOutsideOneToOneHundred() {
