@@ -8,6 +8,8 @@ import android.os.Build
 import android.os.Bundle
 import android.util.DisplayMetrics
 import android.view.Gravity
+import android.net.Uri
+import android.provider.Settings
 import android.view.View
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
@@ -61,6 +63,19 @@ class MainActivity : Activity() {
         setting("FPS", "fps", listOf("30", "60"), "30")
         setting("Bitrate", "bitrate", listOf("4 Mbps", "6 Mbps", "8 Mbps", "12 Mbps"), "4 Mbps")
 
+        val overlayPermission = Button(this).apply {
+            text = "Ativar permissão da bolinha flutuante"
+            setOnClickListener {
+                if (!Settings.canDrawOverlays(this@MainActivity)) {
+                    val permissionIntent = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
+                    startActivity(permissionIntent)
+                } else {
+                    Toast.makeText(this@MainActivity, "Permissão da bolinha já está ativa.", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        root.addView(overlayPermission)
+
         val start = Button(this).apply {
             text = "Iniciar gravação de tela"
             setOnClickListener {
@@ -98,7 +113,7 @@ class MainActivity : Activity() {
         }
         root.addView(stop)
         statusLabel = label("Pronto. Captura básica de vídeo disponível.", 14f)
-        label("Ainda faltam: áudio, clipes retroativos e bolinha flutuante. Pausa e retomada estão em validação e podem não funcionar corretamente em todos os aparelhos.", 13f)
+        label("A bolinha aparece durante a gravação quando a permissão de sobreposição estiver ativada. Áudio e clipes retroativos ainda não estão implementados. Pausa e retomada seguem em validação.", 13f)
         setContentView(root)
     }
 
