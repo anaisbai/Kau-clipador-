@@ -1,5 +1,8 @@
 package com.coldclipador.capture
 
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioPlaybackCaptureConfiguration
@@ -19,6 +22,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * source blocks, and encodes AAC-LC. The owner drains encoder output.
  */
 class AudioCaptureEngine(
+    private val context: Context,
     private val projection: MediaProjection,
     private val mode: AudioMode,
     private val sampleRate: Int = 44_100,
@@ -40,6 +44,9 @@ class AudioCaptureEngine(
     fun start(): MediaCodec {
         check(running.compareAndSet(false, true)) { "Audio capture already started" }
         try {
+            check(context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                "A permissão de microfone/áudio precisa ser concedida antes de iniciar."
+            }
             val channelMask = AudioFormat.CHANNEL_IN_MONO
             val minBytes = AudioRecord.getMinBufferSize(
                 sampleRate, channelMask, AudioFormat.ENCODING_PCM_16BIT
