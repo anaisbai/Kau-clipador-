@@ -41,6 +41,7 @@ class CaptureService : Service() {
     private var outputFile: File? = null
     private var trackIndex = -1
     private var muxerStarted = false
+    private var muxerFinalized = false
     private var outputWidth = 0
     private var outputHeight = 0
 
@@ -130,6 +131,7 @@ class CaptureService : Service() {
         file.parentFile?.let { check(it.exists() || it.mkdirs()) }
         outputFile = file
         muxer = MediaMuxer(file.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        muxerFinalized = false
         codec.start()
 
         virtualDisplay = activeProjection.createVirtualDisplay(
@@ -201,7 +203,10 @@ class CaptureService : Service() {
         try { encoder?.release() } catch (_: Exception) { }
         encoder = null
         try {
-            if (muxerStarted) muxer?.stop()
+            if (muxerStarted) {
+                muxer?.stop()
+                muxerFinalized = true
+            }
         } catch (error: Exception) {
             Log.w(TAG, "Could not finalize MP4 muxer", error)
         }
@@ -212,14 +217,14 @@ class CaptureService : Service() {
         projection = null
         val file = outputFile
         if (file != null) {
-            if (file.exists() && file.length() > 0L && muxerStarted.not()) {
+            if (file.exists() && file.length() > 0L && muxerFinalized) {
                 try {
                     publishToGallery(file)
                 } catch (error: Exception) {
                     Log.e(TAG, "Could not publish recording to gallery", error)
                 }
             }
-            if (!file.exists() || file.length() == 0L || isPublished(file)) file.delete()
+            if (!file.exists() || file.length() == 0L || isPublished(file) || !muxerFinalized) file.delete()
         }
         outputFile = null
         stopForeground(STOP_FOREGROUND_REMOVE)
