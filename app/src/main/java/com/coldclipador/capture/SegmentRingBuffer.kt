@@ -100,11 +100,10 @@ class SegmentRingBuffer(
         // candidates are protected, temporarily exceed the limit rather than
         // deleting footage that an export is currently reading.
         while (segments.size > maxSegments) {
-            val candidate = segments.firstOrNull {
-                it.file.canonicalPath !in protectedPaths
-            } ?: break
-            if (candidate.file.exists() && !candidate.file.delete()) break
-            segments.remove(candidate)
+            val oldest = segments.firstOrNull() ?: break
+            if (oldest.file.canonicalPath in protectedPaths) break
+            if (oldest.file.exists() && !oldest.file.delete()) break
+            segments.removeAt(0)
         }
     }
 }
