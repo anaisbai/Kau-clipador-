@@ -5,14 +5,14 @@ Aplicativo Android nativo em Kotlin. O projeto está em desenvolvimento e ainda 
 ## Implementado no código
 
 - Captura de tela com MediaProjection e encoder AVC por Surface.
-- Seleção de encoder AVC com verificação de suporte à resolução, FPS e bitrate.
+- Seleção de encoder AVC com verificação de suporte à resolução, FPS e bitrate (faixa configurável de 4 a 100 Mbps).
 - Captura AAC de áudio interno, microfone ou mistura dos dois sinais PCM.
 - Permissão de áudio em tempo de execução e tipo de serviço em primeiro plano para microfone nas versões Android compatíveis.
 - Gravação MP4 com trilhas de vídeo e áudio sincronizadas por timestamps monotônicos.
 - Pausa e retomada da captura de vídeo e áudio.
 - Buffer retroativo em segmentos MP4 de aproximadamente cinco segundos, com trilhas de vídeo e AAC.
 - Exportação de janelas de 30 s, 60 s, 2 min e 5 min a partir dos segmentos finalizados.
-- Bolinha REC circular e arrastável, com controles expansíveis para pausa, parada e salvamento retroativo.
+- Bolinhas REC e CLIP circulares e arrastáveis: REC abre os controles manuais de pausa/parada; CLIP solicita o salvamento retroativo dos últimos 30 segundos e mostra confirmação verde.
 - Publicação dos vídeos finalizados na galeria em `Movies/ColdClipador`.
 - Lista e exclusão de vídeos do aplicativo, com limite de até 100 arquivos.
 - Monitoramento da cadência dos quadros entregues pelo encoder.
@@ -26,7 +26,7 @@ Aplicativo Android nativo em Kotlin. O projeto está em desenvolvimento e ainda 
 - O monitor de FPS mede a saída do encoder; não mede diretamente o FPS do jogo ou todos os quadros perdidos pelo compositor Android.
 - O desempenho em 1080p60 e 2K depende do encoder e da carga do jogo. A aprovação do encoder não garante fluidez.
 - A exportação começa no quadro-chave anterior mais próximo para preservar a decodificação; por isso, a duração pode ficar um pouco maior que a janela pedida.
-- A bolinha aparece durante a gravação e abre os controles; iniciar a gravação ainda é feito pelo botão da tela principal. Ela também é removida quando o serviço termina.
+- A sessão de captura é autorizada e iniciada pelo botão da tela principal; a bolinha REC expõe os controles da gravação manual. As duas bolinhas são removidas quando o serviço termina.
 - Não há garantia de captura de áudio interno de todos os jogos/aplicativos.
 
 ## Limitações Android
