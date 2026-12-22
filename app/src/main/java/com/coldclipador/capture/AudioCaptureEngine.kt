@@ -203,11 +203,19 @@ class AudioCaptureEngine(
         running.set(false)
         stopReaders()
         try {
-            val index = encoder.dequeueInputBuffer(10_000)
-            if (index >= 0) encoder.queueInputBuffer(
-                index, 0, 0, System.nanoTime() / 1_000L, MediaCodec.BUFFER_FLAG_END_OF_STREAM
-            )
-        } catch (_: Exception) { }
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
+            var inputIndex = -1
+            while (inputIndex < 0 && System.nanoTime() < deadline) {
+                inputIndex = encoder.dequeueInputBuffer(10_000)
+            }
+            if (inputIndex >= 0) encoder.queueInputBuffer(
+                inputIndex, 0, 0, System.nanoTime() / 1_000L, MediaCodec.BUFFER_FLAG_END_OF_STREAM
+            ) else {
+                onFailure(IllegalStateException("AAC encoder did not accept end-of-stream"))
+            }
+        } catch (error: Exception) {
+            onFailure(error)
+        }
     }
 
     private fun stopReaders() {
