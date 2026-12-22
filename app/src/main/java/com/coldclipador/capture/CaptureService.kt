@@ -76,8 +76,10 @@ class CaptureService : Service() {
                 val height = intent.getIntExtra(EXTRA_HEIGHT, 0)
                 val fps = intent.getIntExtra(EXTRA_FPS, 30)
                 val bitrate = intent.getIntExtra(EXTRA_BITRATE, 4_000_000)
+                val codecName = intent.getStringExtra(EXTRA_CODEC_NAME)
                 try {
-                    startCapture(resultCode, resultData, width, height, fps, bitrate)
+                    require(!codecName.isNullOrBlank()) { "No validated AVC encoder was selected" }
+                    startCapture(resultCode, resultData, width, height, fps, bitrate, codecName)
                 } catch (error: Exception) {
                     Log.e(TAG, "Unable to start screen capture", error)
                     stopCapture()
@@ -94,7 +96,8 @@ class CaptureService : Service() {
         width: Int,
         height: Int,
         fps: Int,
-        bitrate: Int
+        bitrate: Int,
+        codecName: String
     ) {
         require(width >= 2 && height >= 2 && width % 2 == 0 && height % 2 == 0)
         require(fps in 30..60 && bitrate in 1_000_000..80_000_000)
@@ -117,7 +120,7 @@ class CaptureService : Service() {
             setInteger(MediaFormat.KEY_FRAME_RATE, fps)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
         }
-        val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        val codec = MediaCodec.createByCodecName(codecName)
         encoder = codec
         codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
         val inputSurface = codec.createInputSurface()
@@ -254,6 +257,7 @@ class CaptureService : Service() {
         const val EXTRA_HEIGHT = "capture_height"
         const val EXTRA_FPS = "capture_fps"
         const val EXTRA_BITRATE = "capture_bitrate"
+        const val EXTRA_CODEC_NAME = "capture_codec_name"
         private const val NOTIFICATION_ID = 4102
         private const val TAG = "ColdClipCapture"
     }
