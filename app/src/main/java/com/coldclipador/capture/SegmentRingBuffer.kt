@@ -100,12 +100,15 @@ class SegmentRingBuffer(
         // candidates are protected, temporarily exceed the limit rather than
         // deleting footage that an export is currently reading.
         while (segments.size > maxSegments) {
-            // Skip protected files, but continue pruning the oldest unprotected
-            // segment. A protected export must not prevent unrelated cleanup.
-            val removableIndex = segments.indexOfFirst {
-                it.file.canonicalPath !in protectedPaths
-            }
-            if (removableIndex < 0) break
+            // Always retain the newest finalized segment. It is the freshest
+            // footage available to the next retroactive export. Among older
+            // segments, remove the oldest one that is not protected by an export.
+            // If every older segment is protected, allow temporary over-capacity.
+            if (segments.size <= 1) break
+            val newestIndex = segments.lastIndex
+            val removableIndex = (0 until newestIndex).firstOrNull { index ->
+                segments[index].file.canonicalPath !in protectedPaths
+            } ?: break
             val removable = segments[removableIndex]
             if (removable.file.exists() && !removable.file.delete()) break
             segments.removeAt(removableIndex)
