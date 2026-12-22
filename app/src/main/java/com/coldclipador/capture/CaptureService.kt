@@ -427,7 +427,8 @@ class CaptureService : Service() {
                 if (!writer.checkpointAtNextKeyFrame()) {
                     error("Não foi possível fechar um segmento no próximo quadro-chave.")
                 }
-                val endMs = latestEncodedPtsUs / 1_000L
+                val endMs = ring.latestEndedAtMs()
+                    ?: error("O buffer ainda não finalizou nenhum segmento.")
                 snapshot = ring.acquireCompleteWindow(endMs, durationSeconds)
                 if (snapshot.isEmpty()) {
                     error("O buffer ainda não tem $durationSeconds segundos contínuos. Continue gravando.")
@@ -443,7 +444,7 @@ class CaptureService : Service() {
                 showServiceMessage(error.message ?: "Não foi possível salvar o clipe.")
             } finally {
                 if (snapshot.isNotEmpty()) {
-                    val nowMs = latestEncodedPtsUs / 1_000L
+                    val nowMs = ring.latestEndedAtMs() ?: latestEncodedPtsUs / 1_000L
                     ring.releaseWindow(snapshot, nowMs)
                 }
                 retroExporting.set(false)
