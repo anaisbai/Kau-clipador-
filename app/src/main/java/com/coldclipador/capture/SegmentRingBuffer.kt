@@ -3,8 +3,8 @@ package com.coldclipador.capture
 import java.io.File
 
 /**
- * Bounded index for finalized MP4 segments. The encoder/muxer is responsible
- * for writing complete segments before addSegment() is called.
+ * Bounded index for finalized MP4 segments. This class does not encode video;
+ * the capture pipeline must close each muxer before registering its segment.
  */
 class SegmentRingBuffer(
     private val directory: File,
@@ -14,6 +14,8 @@ class SegmentRingBuffer(
     data class Segment(val file: File, val startedAtMs: Long, val endedAtMs: Long) {
         init { require(endedAtMs > startedAtMs) }
     }
+
+    data class Gap(val after: Segment, val before: Segment, val durationMs: Long)
 
     private val lock = Any()
     private val segments = mutableListOf<Segment>()
@@ -29,7 +31,7 @@ class SegmentRingBuffer(
         }
     }
 
-    /** Register only a completed, non-empty segment. */
+    /** Register only a completed, non-empty segment. Timestamps must use one monotonic clock. */
     fun addSegment(segment: Segment) = synchronized(lock) {
         require(segment.file.isFile && segment.file.length() > 0L) {
             "O segmento precisa estar finalizado e não vazio"
@@ -40,7 +42,7 @@ class SegmentRingBuffer(
         pruneLocked(segment.endedAtMs)
     }
 
-    /** Acquire a stable snapshot; call releaseWindow() when export is complete. */
+    /** Acquire a stable snapshot; call releaseWindow() exactly once when export completes. */
     fun acquireWindow(nowMs: Long, durationSeconds: Int): List<Segment> =
         synchronized(lock) {
             require(durationSeconds > 0)
@@ -56,7 +58,7 @@ class SegmentRingBuffer(
             selected
         }
 
-    /** Pass a timestamp from the same clock used for segment start/end times. */
+    /** Pass a timestamp from the same monotonic clock used for segment timestamps. */
     fun releaseWindow(snapshot: List<Segment>, nowMs: Long) = synchronized(lock) {
         snapshot.forEach {
             val path = it.file.canonicalPath
@@ -66,25 +68,43 @@ class SegmentRingBuffer(
         pruneLocked(nowMs)
     }
 
+    /** Reports timeline gaps larger than tolerance; it cannot detect missing frames inside MP4 files. */
+    fun findGaps(toleranceMs: Long = 0L): List<Gap> = synchronized(lock) {
+        require(toleranceMs >= 0L)
+        segments.zipWithNext().mapNotNull { (previous, next) ->
+            val gap = next.startedAtMs - previous.endedAtMs
+            if (gap > toleranceMs) Gap(previous, next, gap) else null
+        }
+    }
+
     fun count(): Int = synchronized(lock) { segments.size }
 
-    /**
-     * Prune chronologically from the oldest segment. If that segment is
-     * protected by an export, temporarily allow the buffer to exceed its
-     * segment limit instead of deleting newer footage.
-     */
     private fun pruneLocked(nowMs: Long) {
         val cutoff = nowMs - retentionSeconds * 1_000L
-        while (segments.isNotEmpty()) {
-            val oldest = segments.first()
-            val expired = oldest.endedAtMs <= cutoff
-            val overLimit = segments.size > maxSegments
-            if (!expired && !overLimit) break
-            val path = oldest.file.canonicalPath
-            if (path in protectedPaths) break
-            // Keep failed deletions indexed so a later prune can retry.
-            if (oldest.file.exists() && !oldest.file.delete()) break
-            segments.removeAt(0)
+
+        // Expired files can occur anywhere in the list if segment durations differ.
+        val iterator = segments.iterator()
+        while (iterator.hasNext()) {
+            val segment = iterator.next()
+            if (segment.endedAtMs <= cutoff) {
+                val path = segment.file.canonicalPath
+                if (path !in protectedPaths &&
+                    (!segment.file.exists() || segment.file.delete())
+                ) {
+                    iterator.remove()
+                }
+            }
+        }
+
+        // When over capacity, remove oldest unprotected segments. If all remaining
+        // candidates are protected, temporarily exceed the limit rather than
+        // deleting footage that an export is currently reading.
+        while (segments.size > maxSegments) {
+            val candidate = segments.firstOrNull {
+                it.file.canonicalPath !in protectedPaths
+            } ?: break
+            if (candidate.file.exists() && !candidate.file.delete()) break
+            segments.remove(candidate)
         }
     }
 }
