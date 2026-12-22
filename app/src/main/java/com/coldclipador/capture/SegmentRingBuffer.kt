@@ -56,6 +56,7 @@ class SegmentRingBuffer(
             selected
         }
 
+    /** Pass a timestamp from the same clock used for segment start/end times. */
     fun releaseWindow(snapshot: List<Segment>, nowMs: Long) = synchronized(lock) {
         snapshot.forEach {
             val path = it.file.canonicalPath
@@ -67,20 +68,23 @@ class SegmentRingBuffer(
 
     fun count(): Int = synchronized(lock) { segments.size }
 
+    /**
+     * Prune chronologically from the oldest segment. If that segment is
+     * protected by an export, temporarily allow the buffer to exceed its
+     * segment limit instead of deleting newer footage.
+     */
     private fun pruneLocked(nowMs: Long) {
         val cutoff = nowMs - retentionSeconds * 1_000L
-        val iterator = segments.iterator()
-        while (iterator.hasNext()) {
-            val segment = iterator.next()
-            val expired = segment.endedAtMs <= cutoff
+        while (segments.isNotEmpty()) {
+            val oldest = segments.first()
+            val expired = oldest.endedAtMs <= cutoff
             val overLimit = segments.size > maxSegments
-            val path = segment.file.canonicalPath
-            if ((expired || overLimit) && path !in protectedPaths) {
-                // Keep failed deletions indexed so a later prune can retry.
-                if (!segment.file.exists() || segment.file.delete()) {
-                    iterator.remove()
-                }
-            }
+            if (!expired && !overLimit) break
+            val path = oldest.file.canonicalPath
+            if (path in protectedPaths) break
+            // Keep failed deletions indexed so a later prune can retry.
+            if (oldest.file.exists() && !oldest.file.delete()) break
+            segments.removeAt(0)
         }
     }
 }
