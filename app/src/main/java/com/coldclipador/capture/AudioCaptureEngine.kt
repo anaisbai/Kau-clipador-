@@ -146,6 +146,7 @@ class AudioCaptureEngine(
     }
 
     private fun feedPcm() {
+        val mixedPcm = ShortArray(FRAME_SAMPLES)
         var ptsUs = System.nanoTime() / 1_000L
         try {
             while (running.get()) {
@@ -171,7 +172,6 @@ class AudioCaptureEngine(
                     encoder.queueInputBuffer(inputIndex, 0, 0, ptsUs, 0)
                     continue
                 }
-                val mixedPcm = ShortArray(FRAME_SAMPLES)
                 Pcm16Mixer.mix(playback, microphone, mixedPcm)
                 for (sample in mixedPcm) input.putShort(sample)
                 encoder.queueInputBuffer(inputIndex, 0, bytesNeeded, ptsUs, 0)
