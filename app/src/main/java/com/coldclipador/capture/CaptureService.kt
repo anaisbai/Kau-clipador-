@@ -50,6 +50,8 @@ class CaptureService : Service() {
     private var trackIndex = -1
     private var muxerStarted = false
     private var muxerFinalized = false
+    private var rollingWriter: RollingMp4SegmentWriter? = null
+    private var segmentRing: SegmentRingBuffer? = null
     @Volatile private var encoderReachedEos = false
     private var outputWidth = 0
     private var outputHeight = 0
@@ -198,6 +200,13 @@ class CaptureService : Service() {
                     index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                         check(!muxerStarted) { "Encoder output format changed more than once" }
                         trackIndex = muxer!!.addTrack(codec.outputFormat)
+                        val segmentDirectory = File(cacheDir, "retro_segments")
+                        val ring = SegmentRingBuffer(segmentDirectory, retentionSeconds = 300, maxSegments = 512)
+                        segmentRing = ring
+                        rollingWriter = RollingMp4SegmentWriter(segmentDirectory, segmentDurationUs = 5_000_000L) { segment ->
+                            ring.addSegment(segment)
+                            Log.d(TAG, "Retro buffer segment finalized: ${segment.file.name}")
+                        }.also { it.start(codec.outputFormat) }
                         muxer!!.start()
                         muxerStarted = true
                     }
@@ -210,6 +219,7 @@ class CaptureService : Service() {
                             buffer.position(info.offset)
                             buffer.limit(info.offset + info.size)
                             muxer!!.writeSampleData(trackIndex, buffer, info)
+                            rollingWriter?.write(buffer, info)
                         }
                         val endOfStream = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
                         codec.releaseOutputBuffer(index, false)
@@ -225,6 +235,10 @@ class CaptureService : Service() {
         } finally {
             val stats = performance.snapshot()
             Log.i(TAG, "Encoder output: frames=${stats.encodedFrames}, avgFps=${stats.averageFps}, maxGapUs=${stats.maxFrameGapUs}, largeGaps=${stats.gapsOverOneFrame}")
+            try { rollingWriter?.finish() } catch (error: Exception) {
+                Log.e(TAG, "Could not finalize rolling retro segments", error)
+            }
+            rollingWriter = null
             finishResources()
         }
     }
