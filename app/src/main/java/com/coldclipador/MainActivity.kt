@@ -97,8 +97,8 @@ class MainActivity : Activity() {
             }
         }
         root.addView(stop)
-        statusLabel = label("Pronto. A gravação de vídeo ainda está em fase inicial.", 14f)
-        label("Áudio, clipes retroativos, pausa e bolinha flutuante ainda não estão disponíveis.", 13f)
+        statusLabel = label("Pronto. Captura básica de vídeo disponível.", 14f)
+        label("Ainda faltam: áudio, clipes retroativos e bolinha flutuante. Pausa e retomada estão em validação e podem não funcionar corretamente em todos os aparelhos.", 13f)
         setContentView(root)
     }
 
