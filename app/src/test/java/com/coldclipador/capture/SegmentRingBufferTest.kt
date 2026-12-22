@@ -138,8 +138,6 @@ class SegmentRingBufferTest {
 
     private fun createSegmentFile(dir: java.io.File, name: String): java.io.File =
         java.io.File(dir, name).apply { writeBytes(byteArrayOf(1, 2, 3)) }
-}
-
 
     @Test fun completeWindowReturnsOnlyWhenRequestedDurationIsCovered() {
         val dir = Files.createTempDirectory("coldclip-complete-window").toFile()
@@ -194,3 +192,4 @@ class SegmentRingBufferTest {
             dir.deleteRecursively()
         }
     }
+}
