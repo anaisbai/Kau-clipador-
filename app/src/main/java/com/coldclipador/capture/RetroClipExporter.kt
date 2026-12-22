@@ -67,7 +67,12 @@ class RetroClipExporter {
                         if (pts > outputEndUs) break
                         // Keep the first segment's leading keyframe/GOP. Later
                         // segments start at keyframes and are copied in timestamp order.
-                        info.set(0, size, pts, extractor.sampleFlags)
+                        val codecFlags = if (extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) {
+                            MediaCodec.BUFFER_FLAG_KEY_FRAME
+                        } else {
+                            0
+                        }
+                        info.set(0, size, pts, codecFlags)
                         muxer!!.writeSampleData(outputTrack, buffer, info)
                         extractor.advance()
                         buffer.clear()
