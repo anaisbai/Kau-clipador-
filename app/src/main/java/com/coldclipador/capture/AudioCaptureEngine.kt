@@ -112,7 +112,7 @@ class AudioCaptureEngine(
         val playbackPcm = ShortArray(bufferBytes / 2)
         val microphonePcm = ShortArray(bufferBytes / 2)
         val mixedPcm = ShortArray(bufferBytes / 2)
-        var ptsUs = 0L
+        var ptsUs = System.nanoTime() / 1_000L
         try {
             while (running.get()) {
                 val playbackCount = playback?.read(playbackPcm, 0, playbackPcm.size)
@@ -152,10 +152,15 @@ class AudioCaptureEngine(
 
     fun signalEndOfInput() {
         running.set(false)
+        try { playbackRecord?.stop() } catch (_: Exception) { }
+        try { microphoneRecord?.stop() } catch (_: Exception) { }
+        try { inputThread?.join(750) } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
         try {
             val index = encoder.dequeueInputBuffer(10_000)
             if (index >= 0) encoder.queueInputBuffer(
-                index, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM
+                index, 0, 0, System.nanoTime() / 1_000L, MediaCodec.BUFFER_FLAG_END_OF_STREAM
             )
         } catch (_: Exception) { }
     }
