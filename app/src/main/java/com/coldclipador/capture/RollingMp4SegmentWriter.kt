@@ -36,7 +36,8 @@ class RollingMp4SegmentWriter(
     @Synchronized
     fun start(outputFormat: MediaFormat) {
         check(format == null && !closed) { "Rolling writer already started or closed" }
-        format = MediaFormat(outputFormat)
+        // Keep the codec-provided output format, including AVC codec-specific data.
+        format = outputFormat
         openSegment()
     }
 
