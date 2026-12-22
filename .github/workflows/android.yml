@@ -2,6 +2,10 @@ name: Build Android APK
 
 on: [push, workflow_dispatch]
 
+concurrency:
+  group: cold-clipador-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     name: Compile Cold Clipador
