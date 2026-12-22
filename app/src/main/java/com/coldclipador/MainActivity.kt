@@ -19,6 +19,7 @@ import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.Spinner
+import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import com.coldclipador.capture.CaptureService
@@ -67,7 +68,25 @@ class MainActivity : Activity() {
         label("Gravação de tela, áudio e clipes retroativos", 15f)
         setting("Resolução", "resolution", listOf("480p", "720p", "1080p", "2K"), "480p")
         setting("FPS", "fps", listOf("30", "60"), "30")
-        setting("Bitrate", "bitrate", listOf("4 Mbps", "6 Mbps", "8 Mbps", "12 Mbps"), "4 Mbps")
+        label("Bitrate")
+        val legacyBitrate = (preferences.getString("bitrate", "4 Mbps") ?: "4 Mbps")
+            .substringBefore(" ").toIntOrNull() ?: 4
+        val initialBitrate = preferences.getInt("bitrate_mbps", legacyBitrate).coerceIn(4, 100)
+        val bitrateValue = label("$initialBitrate Mbps", 15f)
+        val bitrateSlider = SeekBar(this).apply {
+            max = 96
+            progress = initialBitrate - 4
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    val value = progress + 4
+                    bitrateValue.text = "$value Mbps"
+                    preferences.edit().putInt("bitrate_mbps", value).apply()
+                }
+                override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
+                override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
+            })
+        }
+        root.addView(bitrateSlider)
         setting("Áudio", "audio_mode", listOf("Interno", "Microfone", "Interno + microfone"), "Interno")
 
         val overlayPermission = Button(this).apply {
@@ -217,12 +236,10 @@ class MainActivity : Activity() {
         val outputHeight = selectedShort
         val outputWidth = ((selectedShort.toDouble() * sourceLong / sourceShort).toInt() / 2) * 2
         val fps = preferences.getString("fps", "30")?.toIntOrNull() ?: 30
-        val bitrate = when (preferences.getString("bitrate", "4 Mbps")) {
-            "6 Mbps" -> 6_000_000
-            "8 Mbps" -> 8_000_000
-            "12 Mbps" -> 12_000_000
-            else -> 4_000_000
-        }
+        val legacyBitrate = (preferences.getString("bitrate", "4 Mbps") ?: "4 Mbps")
+            .substringBefore(" ").toIntOrNull() ?: 4
+        val bitrate = preferences.getInt("bitrate_mbps", legacyBitrate)
+            .coerceIn(4, 100) * 1_000_000
 
         val supportedEncoder = try {
             EncoderCapabilityChecker.findSupportedAvcEncoder(
