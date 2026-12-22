@@ -38,11 +38,17 @@ object EncoderCapabilityChecker {
             .sortedByDescending { it.isHardwareAccelerated }
 
         for (info in candidates) {
-            val video = try {
-                info.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC).videoCapabilities
+            val capabilities = try {
+                info.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC)
             } catch (_: IllegalArgumentException) {
                 null
             } ?: continue
+
+            // MediaProjection feeds the encoder through an input Surface.
+            if (MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface !in capabilities.colorFormats) {
+                continue
+            }
+            val video = capabilities.videoCapabilities ?: continue
 
             if (width % video.widthAlignment != 0 ||
                 height % video.heightAlignment != 0
