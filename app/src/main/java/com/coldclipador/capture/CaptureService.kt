@@ -1,13 +1,249 @@
 package com.coldclipador.capture
 
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.app.Service
+import android.content.Context
 import android.content.Intent
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaFormat
+import android.media.MediaMuxer
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
+import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
+import android.util.Log
+import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Foreground capture-service entry point.
- * The MediaProjection/MediaCodec pipeline and rolling buffer are not yet implemented.
+ * First capture-engine milestone: authorized MediaProjection -> AVC surface encoder -> MP4.
+ *
+ * The activity must obtain user consent with MediaProjectionManager and start this service
+ * with ACTION_START plus EXTRA_RESULT_CODE and EXTRA_RESULT_DATA. Audio, rolling segments,
+ * pause/resume, and gallery publishing are separate follow-up milestones.
  */
 class CaptureService : Service() {
+    private val stopping = AtomicBoolean(false)
+    private var projection: MediaProjection? = null
+    private var virtualDisplay: VirtualDisplay? = null
+    private var encoder: MediaCodec? = null
+    private var muxer: MediaMuxer? = null
+    private var drainThread: Thread? = null
+    private var outputFile: File? = null
+    private var trackIndex = -1
+    private var muxerStarted = false
+    private var outputWidth = 0
+    private var outputHeight = 0
+
     override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_STOP -> {
+                stopCapture()
+                return START_NOT_STICKY
+            }
+            ACTION_START -> {
+                if (projection != null) return START_NOT_STICKY
+                startForeground(NOTIFICATION_ID, buildNotification())
+                val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0)
+                val resultData = if (Build.VERSION.SDK_INT >= 33) {
+                    intent.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(EXTRA_RESULT_DATA)
+                }
+                if (resultData == null || resultCode == 0) {
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+                val width = intent.getIntExtra(EXTRA_WIDTH, 0)
+                val height = intent.getIntExtra(EXTRA_HEIGHT, 0)
+                val fps = intent.getIntExtra(EXTRA_FPS, 30)
+                val bitrate = intent.getIntExtra(EXTRA_BITRATE, 4_000_000)
+                try {
+                    startCapture(resultCode, resultData, width, height, fps, bitrate)
+                } catch (error: Exception) {
+                    Log.e(TAG, "Unable to start screen capture", error)
+                    stopCapture()
+                }
+            }
+            else -> stopSelf()
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun startCapture(
+        resultCode: Int,
+        resultData: Intent,
+        width: Int,
+        height: Int,
+        fps: Int,
+        bitrate: Int
+    ) {
+        require(width >= 2 && height >= 2 && width % 2 == 0 && height % 2 == 0)
+        require(fps in 30..60 && bitrate in 1_000_000..80_000_000)
+        outputWidth = width
+        outputHeight = height
+
+        val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        val activeProjection = manager.getMediaProjection(resultCode, resultData)
+            ?: error("MediaProjection authorization was not granted")
+        projection = activeProjection
+        activeProjection.registerCallback(object : MediaProjection.Callback() {
+            override fun onStop() {
+                stopCapture()
+            }
+        }, null)
+
+        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
+            setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+            setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
+            setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
+        }
+        val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        encoder = codec
+        codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+        val inputSurface = codec.createInputSurface()
+        val file = File(getExternalFilesDir("recordings"), "coldclip_${System.currentTimeMillis()}.mp4")
+        file.parentFile?.let { check(it.exists() || it.mkdirs()) }
+        outputFile = file
+        muxer = MediaMuxer(file.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        codec.start()
+
+        virtualDisplay = activeProjection.createVirtualDisplay(
+            "ColdClipador",
+            width,
+            height,
+            resources.displayMetrics.densityDpi,
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+            inputSurface,
+            null,
+            null
+        ) ?: error("Could not create virtual display")
+
+        drainThread = Thread({ drainEncoder(codec) }, "ColdClip-MP4-Writer").apply { start() }
+    }
+
+    private fun drainEncoder(codec: MediaCodec) {
+        val info = MediaCodec.BufferInfo()
+        try {
+            while (!stopping.get()) {
+                val index = codec.dequeueOutputBuffer(info, 10_000)
+                when {
+                    index == MediaCodec.INFO_TRY_AGAIN_LATER -> Unit
+                    index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        check(!muxerStarted) { "Encoder output format changed more than once" }
+                        trackIndex = muxer!!.addTrack(codec.outputFormat)
+                        muxer!!.start()
+                        muxerStarted = true
+                    }
+                    index >= 0 -> {
+                        val buffer = codec.getOutputBuffer(index)
+                        if (buffer != null && info.size > 0 && muxerStarted) {
+                            buffer.position(info.offset)
+                            buffer.limit(info.offset + info.size)
+                            muxer!!.writeSampleData(trackIndex, buffer, info)
+                        }
+                        val endOfStream = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
+                        codec.releaseOutputBuffer(index, false)
+                        if (endOfStream) break
+                    }
+                }
+            }
+        } catch (error: Exception) {
+            Log.e(TAG, "MP4 encoding failed", error)
+        } finally {
+            finishResources()
+        }
+    }
+
+    private fun stopCapture() {
+        if (!stopping.compareAndSet(false, true)) return
+        virtualDisplay?.release()
+        virtualDisplay = null
+        try {
+            encoder?.signalEndOfInputStream()
+        } catch (error: Exception) {
+            Log.w(TAG, "Could not signal encoder end of stream", error)
+        }
+        if (drainThread == null) finishResources()
+    }
+
+    @Synchronized
+    private fun finishResources() {
+        try { virtualDisplay?.release() } catch (_: Exception) { }
+        virtualDisplay = null
+        try { encoder?.stop() } catch (_: Exception) { }
+        try { encoder?.release() } catch (_: Exception) { }
+        encoder = null
+        try {
+            if (muxerStarted) muxer?.stop()
+        } catch (error: Exception) {
+            Log.w(TAG, "Could not finalize MP4 muxer", error)
+        }
+        try { muxer?.release() } catch (_: Exception) { }
+        muxer = null
+        muxerStarted = false
+        try { projection?.stop() } catch (_: Exception) { }
+        projection = null
+        val file = outputFile
+        if (file != null && (!file.exists() || file.length() == 0L)) file.delete()
+        outputFile = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    private fun buildNotification(): Notification {
+        val channelId = "coldclip_capture"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                channelId,
+                "Gravação de tela",
+                NotificationManager.IMPORTANCE_LOW
+            )
+            getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+        }
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, channelId)
+                .setContentTitle("Cold Clipador")
+                .setContentText("Captura de tela em andamento")
+                .setSmallIcon(android.R.drawable.presence_video_online)
+                .setOngoing(true)
+                .build()
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+                .setContentTitle("Cold Clipador")
+                .setContentText("Captura de tela em andamento")
+                .setSmallIcon(android.R.drawable.presence_video_online)
+                .setOngoing(true)
+                .build()
+        }
+    }
+
+    override fun onDestroy() {
+        stopCapture()
+        super.onDestroy()
+    }
+
+    companion object {
+        const val ACTION_START = "com.coldclipador.action.START_CAPTURE"
+        const val ACTION_STOP = "com.coldclipador.action.STOP_CAPTURE"
+        const val EXTRA_RESULT_CODE = "projection_result_code"
+        const val EXTRA_RESULT_DATA = "projection_result_data"
+        const val EXTRA_WIDTH = "capture_width"
+        const val EXTRA_HEIGHT = "capture_height"
+        const val EXTRA_FPS = "capture_fps"
+        const val EXTRA_BITRATE = "capture_bitrate"
+        private const val NOTIFICATION_ID = 4102
+        private const val TAG = "ColdClipCapture"
+    }
 }
