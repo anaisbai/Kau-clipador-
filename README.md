@@ -1,35 +1,38 @@
 # Cold Clipador
 
-Aplicativo Android nativo em Kotlin. Projeto em desenvolvimento.
+Aplicativo Android nativo em Kotlin. O projeto está em desenvolvimento e ainda precisa de validação física no aparelho-alvo.
 
-## O que já existe no código
+## Implementado no código
 
-- Captura de tela básica usando MediaProjection e encoder AVC por Surface.
-- Seleção do encoder AVC com verificação prévia de suporte à resolução, FPS e bitrate solicitados.
-- Finalização do MP4 condicionada ao recebimento de EOS do encoder e à finalização do muxer.
-- Publicação do vídeo finalizado na galeria em `Movies/ColdClipador`.
-- Configurações de resolução (480p, 720p, 1080p e 2K), 30/60 FPS e bitrate.
-- Modelos de configuração, estado de sessão e índice de segmentos finalizados com proteção durante exportação.
-- Testes unitários para validação de configuração, transições de estado e lógica de retenção/cobertura temporal.
-- GitHub Actions executa testes unitários, Android Lint e builds Debug e Release. Os APKs são publicados como artefatos separados.
+- Captura de tela com MediaProjection e encoder AVC por Surface.
+- Seleção de encoder AVC com verificação de suporte à resolução, FPS e bitrate.
+- Captura AAC de áudio interno, microfone ou mistura dos dois sinais PCM.
+- Permissão de áudio em tempo de execução e tipo de serviço em primeiro plano para microfone nas versões Android compatíveis.
+- Gravação MP4 com trilhas de vídeo e áudio sincronizadas por timestamps monotônicos.
+- Pausa e retomada da captura de vídeo e áudio.
+- Buffer retroativo em segmentos MP4 de aproximadamente cinco segundos, com trilhas de vídeo e AAC.
+- Exportação de janelas de 30 s, 60 s, 2 min e 5 min a partir dos segmentos finalizados.
+- Bolinha REC circular e arrastável, com controles expansíveis para pausa, parada e salvamento retroativo.
+- Publicação dos vídeos finalizados na galeria em `Movies/ColdClipador`.
+- Lista e exclusão de vídeos do aplicativo, com limite de até 100 arquivos.
+- Monitoramento da cadência dos quadros entregues pelo encoder.
+- Testes unitários para configurações, buffer temporal e mistura PCM.
+- GitHub Actions executa testes, Android Lint e builds Debug e Release.
 
-## O que ainda NÃO está concluído
+## Pendências de validação e limitações conhecidas
 
-A captura atual é uma primeira etapa e não equivale ao gravador completo solicitado.
-
-- Áudio interno e microfone ainda não estão conectados ao pipeline.
-- Não existe captura contínua em segmentos MP4 para formar o buffer retroativo.
-- Os clipes retroativos de 30 s, 60 s, 2 min e 5 min ainda não são exportados.
-- Pausa e retomada reais da gravação manual ainda não estão ligadas ao serviço.
-- A bolinha flutuante com controles ainda não está implementada.
-- Limite/gestão de até 100 clipes ainda não está integrado ao fluxo de gravação.
-- Não há validação física de desempenho, sincronização de áudio ou ausência de microcortes no Moto G20.
-
-O índice de segmentos é apenas uma estrutura de suporte: ele não grava nem monta segmentos MP4 por conta própria. Da mesma forma, a existência de uma tarefa de build Release não comprova que os recursos do gravador estejam completos.
+- Ainda não houve teste físico no Moto G20 para comprovar captura interna, microfone e mistura simultânea.
+- A sincronização A/V, pausas longas, reprodução dos MP4 exportados e ausência de microcortes precisam ser verificadas no aparelho.
+- O monitor de FPS mede a saída do encoder; não mede diretamente o FPS do jogo ou todos os quadros perdidos pelo compositor Android.
+- O desempenho em 1080p60 e 2K depende do encoder e da carga do jogo. A aprovação do encoder não garante fluidez.
+- A exportação começa no quadro-chave anterior mais próximo para preservar a decodificação; por isso, a duração pode ficar um pouco maior que a janela pedida.
+- A bolinha aparece durante a gravação e abre os controles; iniciar a gravação ainda é feito pelo botão da tela principal. Ela também é removida quando o serviço termina.
+- Não há garantia de captura de áudio interno de todos os jogos/aplicativos.
 
 ## Limitações Android
 
-- MediaProjection exige consentimento do usuário para iniciar cada sessão de captura, conforme as regras da versão Android.
-- Áudio interno depende das políticas de captura do Android e do aplicativo em primeiro plano; nem todo áudio de todos os aplicativos pode ser capturado.
+- MediaProjection exige consentimento do usuário para cada sessão de captura.
+- A captura de áudio interno depende da política de captura do aplicativo em primeiro plano. Alguns jogos podem bloquear ou não disponibilizar o áudio.
+- O microfone exige permissão `RECORD_AUDIO`; em versões Android recentes, a gravação usa o tipo de serviço em primeiro plano correspondente.
 - Resolução, FPS e bitrate dependem das capacidades reais do encoder e da carga do dispositivo.
-- Uma compilação CI bem-sucedida verifica compilação/testes automatizados, não substitui testes no aparelho físico.
+- Uma compilação CI bem-sucedida verifica compilação, lint e testes automatizados; não substitui testes no aparelho físico.
