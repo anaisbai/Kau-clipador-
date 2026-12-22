@@ -171,16 +171,9 @@ class AudioCaptureEngine(
                     encoder.queueInputBuffer(inputIndex, 0, 0, ptsUs, 0)
                     continue
                 }
-                for (i in 0 until FRAME_SAMPLES) {
-                    val mixed = when {
-                        playback != null && microphone != null ->
-                            playback[i].toInt() / 2 + microphone[i].toInt() / 2
-                        playback != null -> playback[i].toInt()
-                        microphone != null -> microphone[i].toInt()
-                        else -> 0
-                    }
-                    input.putShort(mixed.coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort())
-                }
+                val mixedPcm = ShortArray(FRAME_SAMPLES)
+                Pcm16Mixer.mix(playback, microphone, mixedPcm)
+                for (sample in mixedPcm) input.putShort(sample)
                 encoder.queueInputBuffer(inputIndex, 0, bytesNeeded, ptsUs, 0)
                 ptsUs += FRAME_SAMPLES * 1_000_000L / sampleRate
             }
