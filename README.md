@@ -2,19 +2,20 @@
 
 Aplicativo Android nativo em Kotlin. Projeto em desenvolvimento.
 
-## Estado atual
+## Revisão técnica
 
-- Estrutura Android e configuração Gradle criadas.
-- Tela inicial salva as preferências de resolução, duração, áudio e limite de clipes.
-- Modelo de configuração valida as opções e calcula dimensões horizontais preservando a proporção da tela.
-- Máquina de estados separa o modo de clipe retroativo do modo manual e impede alterações de configuração durante uma sessão.
-- Índice de segmentos finalizados implementado com retenção limitada e proteção de arquivos durante exportações.
-- Testes unitários adicionados para estados de captura, dimensões e retenção de segmentos.
-- GitHub Actions compila o APK de depuração e executa os testes unitários.
+- A configuração de resolução calcula dimensões horizontais pares preservando a proporção da tela.
+- Foi adicionado um verificador que consulta os encoders AVC reais do aparelho e verifica resolução, FPS, alinhamento e bitrate antes de uma futura sessão de captura.
+- O buffer indexa somente segmentos MP4 já finalizados, protege arquivos durante exportações e verifica lacunas entre timestamps de segmentos.
+- A limpeza remove segmentos expirados sem apagar arquivos protegidos por uma exportação.
+- Os testes unitários cobrem dimensões, estados de captura, retenção e detecção de lacunas.
+- A automação executa testes unitários, Android Lint e compilação do APK de depuração.
 
-## Ainda não implementado
+## Estado atual — importante
 
-A captura real da tela com MediaProjection/MediaCodec, o gravador de áudio, a criação e muxagem dos segmentos MP4, a exportação para a galeria, a bolha flutuante e os controles funcionais de gravação ainda não estão implementados. Portanto, o app atual **não grava vídeos e não deve ser tratado como versão pronta**.
+O motor de gravação ainda **não está implementado**. O serviço não inicia MediaProjection nem MediaCodec; também não há gravação de áudio, muxagem de segmentos, exportação para a galeria ou bolha flutuante funcional.
+
+Por isso, o verificador de encoder e o detector de lacunas são componentes de suporte: ainda não estão conectados a uma captura real. Não é possível afirmar que já não existem microcortes, nem garantir 60 FPS ou 2K no aparelho sem implementar e testar o pipeline no dispositivo.
 
 ## Opções planejadas
 
@@ -28,5 +29,4 @@ A captura real da tela com MediaProjection/MediaCodec, o gravador de áudio, a c
 
 - MediaProjection exige consentimento do usuário para iniciar a captura.
 - Áudio interno depende das políticas de captura do Android e do aplicativo em primeiro plano.
-- Resoluções, FPS e bitrate dependem das capacidades reais do encoder do dispositivo.
-- O serviço em primeiro plano e a bolha exigem permissões e tratamento de ciclo de vida apropriados.
+- Resolução, FPS e bitrate dependem das capacidades do encoder e da carga do dispositivo.
