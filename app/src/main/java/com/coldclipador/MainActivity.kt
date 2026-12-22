@@ -1,6 +1,7 @@
 package com.coldclipador
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
 import android.hardware.display.DisplayManager
 import android.media.projection.MediaProjectionManager
@@ -20,6 +21,7 @@ import android.widget.TextView
 import android.widget.Toast
 import com.coldclipador.capture.CaptureService
 import com.coldclipador.capture.EncoderCapabilityChecker
+import com.coldclipador.capture.GalleryClipRepository
 
 class MainActivity : Activity() {
     private val preferences by lazy { getSharedPreferences("capture_settings", MODE_PRIVATE) }
@@ -76,6 +78,12 @@ class MainActivity : Activity() {
         }
         root.addView(overlayPermission)
 
+        val gallery = Button(this).apply {
+            text = "Gerenciar vídeos salvos (máx. 100)"
+            setOnClickListener { showSavedClips() }
+        }
+        root.addView(gallery)
+
         val start = Button(this).apply {
             text = "Iniciar gravação de tela"
             setOnClickListener {
@@ -115,6 +123,43 @@ class MainActivity : Activity() {
         statusLabel = label("Pronto. Captura básica de vídeo disponível.", 14f)
         label("A bolinha aparece durante a gravação quando a permissão de sobreposição estiver ativada. Áudio e clipes retroativos ainda não estão implementados. Pausa e retomada seguem em validação.", 13f)
         setContentView(root)
+    }
+
+    private fun showSavedClips() {
+        val repository = GalleryClipRepository(contentResolver)
+        val clips = try {
+            repository.listNewestFirst()
+        } catch (error: Exception) {
+            Toast.makeText(this, "Não foi possível listar os vídeos.", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (clips.isEmpty()) {
+            Toast.makeText(this, "Ainda não há vídeos do Cold Clipador na galeria.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val labels = clips.map { clip ->
+            val sizeMb = clip.sizeBytes / (1024.0 * 1024.0)
+            "${clip.displayName} • %.1f MB".format(sizeMb)
+        }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Vídeos salvos (${clips.size}/100)")
+            .setItems(labels) { _, which ->
+                val selected = clips[which]
+                AlertDialog.Builder(this)
+                    .setMessage("Excluir ${selected.displayName}?")
+                    .setNegativeButton("Cancelar", null)
+                    .setPositiveButton("Excluir") { _, _ ->
+                        val removed = try { repository.delete(selected) } catch (_: Exception) { false }
+                        Toast.makeText(
+                            this,
+                            if (removed) "Vídeo excluído." else "Não foi possível excluir o vídeo.",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    .show()
+            }
+            .setPositiveButton("Fechar", null)
+            .show()
     }
 
     @Deprecated("Uses the platform screen-capture consent result")
