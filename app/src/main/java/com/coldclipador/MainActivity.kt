@@ -64,7 +64,7 @@ class MainActivity : Activity() {
         }
 
         label("COLD CLIPADOR", 26f)
-        label("Primeira versão de captura de vídeo", 15f)
+        label("Gravação de tela, áudio e clipes retroativos", 15f)
         setting("Resolução", "resolution", listOf("480p", "720p", "1080p", "2K"), "480p")
         setting("FPS", "fps", listOf("30", "60"), "30")
         setting("Bitrate", "bitrate", listOf("4 Mbps", "6 Mbps", "8 Mbps", "12 Mbps"), "4 Mbps")
@@ -130,7 +130,7 @@ class MainActivity : Activity() {
             }
         }
         root.addView(stop)
-        statusLabel = label("Pronto. Captura básica de vídeo disponível.", 14f)
+        statusLabel = label("Pronto. Configure o áudio e inicie a captura.", 14f)
         label("Escolha áudio interno, microfone ou os dois. A captura interna depende das regras do Android e do aplicativo/jogo; alguns sons podem ser bloqueados.", 13f)
         setContentView(root)
     }
