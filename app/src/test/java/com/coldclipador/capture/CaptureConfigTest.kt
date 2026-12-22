@@ -38,4 +38,31 @@ class CaptureConfigTest {
         assertEquals(1600, size.first)
         assertEquals(720, size.second)
     }
+
+    @Test fun rejectsInvalidResolutionAndFrameRate() {
+        org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+            CaptureConfig(shortSide = 900)
+        }
+        org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+            CaptureConfig(frameRate = 45)
+        }
+    }
+
+    @Test fun rejectsBitrateOutsideConfiguredSafetyRange() {
+        org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+            CaptureConfig(videoBitrate = 999_999)
+        }
+        org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+            CaptureConfig(videoBitrate = 80_000_001)
+        }
+    }
+
+    @Test fun rejectsSavedClipLimitOutsideOneToOneHundred() {
+        org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+            CaptureConfig(maxSavedClips = 0)
+        }
+        org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+            CaptureConfig(maxSavedClips = 101)
+        }
+    }
 }
