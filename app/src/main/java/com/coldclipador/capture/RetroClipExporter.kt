@@ -47,9 +47,12 @@ class RetroClipExporter {
                         started = true
                     }
                     extractor.selectTrack(track)
-                    val buffer = ByteBuffer.allocateDirect(
+                    val maxInput = if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
                         format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE).coerceAtLeast(256 * 1024)
-                    )
+                    } else {
+                        4 * 1024 * 1024
+                    }
+                    val buffer = ByteBuffer.allocateDirect(maxInput)
                     val info = MediaCodec.BufferInfo()
                     while (true) {
                         val size = extractor.readSampleData(buffer, 0)
