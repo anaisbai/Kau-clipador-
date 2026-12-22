@@ -73,6 +73,38 @@ class SegmentRingBufferTest {
         }
     }
 
+
+    @Test fun prunesOldestUnprotectedSegmentEvenWhenOldestIsExported() {
+        val dir = Files.createTempDirectory("coldclip-protected-prune").toFile()
+        try {
+            val ring = SegmentRingBuffer(dir, retentionSeconds = 300, maxSegments = 2)
+            val now = System.currentTimeMillis()
+            val protectedFile = createSegmentFile(dir, "protected-oldest.mp4")
+            val middleFile = createSegmentFile(dir, "middle.mp4")
+            val newestFile = createSegmentFile(dir, "newest.mp4")
+
+            ring.addSegment(
+                SegmentRingBuffer.Segment(protectedFile, now - 3_000L, now - 2_000L)
+            )
+            val snapshot = ring.acquireWindow(now, 10)
+            ring.addSegment(
+                SegmentRingBuffer.Segment(middleFile, now - 1_000L, now - 500L)
+            )
+            ring.addSegment(
+                SegmentRingBuffer.Segment(newestFile, now, now + 500L)
+            )
+
+            assertTrue(protectedFile.exists())
+            assertFalse(middleFile.exists())
+            assertTrue(newestFile.exists())
+            assertEquals(2, ring.count())
+
+            ring.releaseWindow(snapshot, now + 500L)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     private fun createSegmentFile(dir: java.io.File, name: String): java.io.File =
         java.io.File(dir, name).apply { writeBytes(byteArrayOf(1, 2, 3)) }
 }
