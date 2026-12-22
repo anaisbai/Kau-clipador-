@@ -4,8 +4,10 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.provider.MediaStore
 import android.content.pm.ServiceInfo
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
@@ -209,11 +211,49 @@ class CaptureService : Service() {
         try { projection?.stop() } catch (_: Exception) { }
         projection = null
         val file = outputFile
-        if (file != null && (!file.exists() || file.length() == 0L)) file.delete()
+        if (file != null) {
+            if (file.exists() && file.length() > 0L && muxerStarted.not()) {
+                try {
+                    publishToGallery(file)
+                } catch (error: Exception) {
+                    Log.e(TAG, "Could not publish recording to gallery", error)
+                }
+            }
+            if (!file.exists() || file.length() == 0L || isPublished(file)) file.delete()
+        }
         outputFile = null
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
+
+    private fun publishToGallery(source: File) {
+        val values = ContentValues().apply {
+            put(MediaStore.Video.Media.DISPLAY_NAME, source.name)
+            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+            put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/ColdClipador")
+            put(MediaStore.Video.Media.IS_PENDING, 1)
+        }
+        val uri = contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+            ?: error("MediaStore did not create a gallery entry")
+        try {
+            contentResolver.openOutputStream(uri, "w")?.use { output ->
+                source.inputStream().use { input -> input.copyTo(output) }
+            } ?: error("Could not open gallery output stream")
+            val published = ContentValues().apply {
+                put(MediaStore.Video.Media.IS_PENDING, 0)
+            }
+            check(contentResolver.update(uri, published, null, null) == 1) {
+                "Could not finalize gallery entry"
+            }
+            publishedFiles.add(source.absolutePath)
+        } catch (error: Exception) {
+            contentResolver.delete(uri, null, null)
+            throw error
+        }
+    }
+
+    private fun isPublished(file: File): Boolean =
+        publishedFiles.remove(file.absolutePath)
 
     private fun buildNotification(): Notification {
         val channelId = "coldclip_capture"
@@ -258,6 +298,7 @@ class CaptureService : Service() {
         const val EXTRA_FPS = "capture_fps"
         const val EXTRA_BITRATE = "capture_bitrate"
         const val EXTRA_CODEC_NAME = "capture_codec_name"
+        private val publishedFiles = java.util.Collections.synchronizedSet(mutableSetOf<String>())
         private const val NOTIFICATION_ID = 4102
         private const val TAG = "ColdClipCapture"
     }
