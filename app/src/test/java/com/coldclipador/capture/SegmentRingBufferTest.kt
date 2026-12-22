@@ -55,6 +55,24 @@ class SegmentRingBufferTest {
         }
     }
 
+    @Test fun reportsGapsBetweenFinalizedSegments() {
+        val dir = Files.createTempDirectory("coldclip-gaps").toFile()
+        try {
+            val ring = SegmentRingBuffer(dir, retentionSeconds = 300)
+            val now = System.currentTimeMillis()
+            val first = createSegmentFile(dir, "first.mp4")
+            val second = createSegmentFile(dir, "second.mp4")
+            ring.addSegment(SegmentRingBuffer.Segment(first, now, now + 1_000L))
+            ring.addSegment(SegmentRingBuffer.Segment(second, now + 1_120L, now + 2_000L))
+
+            val gaps = ring.findGaps(toleranceMs = 50L)
+            assertEquals(1, gaps.size)
+            assertEquals(120L, gaps.single().durationMs)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     private fun createSegmentFile(dir: java.io.File, name: String): java.io.File =
         java.io.File(dir, name).apply { writeBytes(byteArrayOf(1, 2, 3)) }
 }
