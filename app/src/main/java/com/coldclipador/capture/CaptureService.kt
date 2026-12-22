@@ -338,8 +338,9 @@ class CaptureService : Service() {
                     error("O buffer ainda não tem $durationSeconds segundos contínuos. Continue gravando.")
                 }
                 val output = File(cacheDir, "coldclip_retro_${System.currentTimeMillis()}.mp4")
-                RetroClipExporter().export(snapshot, endMs, output)
+                RetroClipExporter().export(snapshot, endMs - durationSeconds * 1_000L, endMs, output)
                 publishToGallery(output)
+                publishedFiles.remove(output.absolutePath)
                 output.delete()
                 showServiceMessage("Clipe de $durationSeconds segundos salvo na galeria.")
             } catch (error: Exception) {
