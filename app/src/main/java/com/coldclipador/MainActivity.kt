@@ -3,6 +3,8 @@ package com.coldclipador
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.Manifest
 import android.hardware.display.DisplayManager
 import android.media.projection.MediaProjectionManager
 import android.os.Build
@@ -22,10 +24,12 @@ import android.widget.Toast
 import com.coldclipador.capture.CaptureService
 import com.coldclipador.capture.EncoderCapabilityChecker
 import com.coldclipador.capture.GalleryClipRepository
+import com.coldclipador.capture.AudioMode
 
 class MainActivity : Activity() {
     private val preferences by lazy { getSharedPreferences("capture_settings", MODE_PRIVATE) }
     private var statusLabel: TextView? = null
+    private var pendingCaptureAfterAudioPermission = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -64,6 +68,7 @@ class MainActivity : Activity() {
         setting("Resolução", "resolution", listOf("480p", "720p", "1080p", "2K"), "480p")
         setting("FPS", "fps", listOf("30", "60"), "30")
         setting("Bitrate", "bitrate", listOf("4 Mbps", "6 Mbps", "8 Mbps", "12 Mbps"), "4 Mbps")
+        setting("Áudio", "audio_mode", listOf("Interno", "Microfone", "Interno + microfone"), "Interno")
 
         val overlayPermission = Button(this).apply {
             text = "Ativar permissão da bolinha flutuante"
@@ -87,9 +92,14 @@ class MainActivity : Activity() {
         val start = Button(this).apply {
             text = "Iniciar gravação de tela"
             setOnClickListener {
-                val manager = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-                @Suppress("DEPRECATION")
-                startActivityForResult(manager.createScreenCaptureIntent(), REQUEST_CAPTURE)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+                    checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    pendingCaptureAfterAudioPermission = true
+                    requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_AUDIO_PERMISSION)
+                } else {
+                    requestScreenCaptureConsent()
+                }
             }
         }
         root.addView(start)
@@ -121,8 +131,30 @@ class MainActivity : Activity() {
         }
         root.addView(stop)
         statusLabel = label("Pronto. Captura básica de vídeo disponível.", 14f)
-        label("A bolinha aparece durante a gravação quando a permissão de sobreposição estiver ativada. Áudio e clipes retroativos ainda não estão implementados. Pausa e retomada seguem em validação.", 13f)
+        label("Escolha áudio interno, microfone ou os dois. A captura interna depende das regras do Android e do aplicativo/jogo; alguns sons podem ser bloqueados.", 13f)
         setContentView(root)
+    }
+
+    private fun requestScreenCaptureConsent() {
+        val manager = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        @Suppress("DEPRECATION")
+        startActivityForResult(manager.createScreenCaptureIntent(), REQUEST_CAPTURE)
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != REQUEST_AUDIO_PERMISSION) return
+        val wasPending = pendingCaptureAfterAudioPermission
+        pendingCaptureAfterAudioPermission = false
+        if (wasPending && grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+            requestScreenCaptureConsent()
+        } else if (wasPending) {
+            statusLabel?.text = "Permissão de áudio necessária para iniciar a captura."
+        }
     }
 
     private fun showSavedClips() {
@@ -214,6 +246,12 @@ class MainActivity : Activity() {
             putExtra(CaptureService.EXTRA_FPS, fps)
             putExtra(CaptureService.EXTRA_BITRATE, bitrate)
             putExtra(CaptureService.EXTRA_CODEC_NAME, supportedEncoder.codecName)
+            val audioMode = when (preferences.getString("audio_mode", "Interno")) {
+                "Microfone" -> AudioMode.MICROPHONE
+                "Interno + microfone" -> AudioMode.INTERNAL_AND_MICROPHONE
+                else -> AudioMode.INTERNAL
+            }
+            putExtra(CaptureService.EXTRA_AUDIO_MODE, audioMode.name)
         }
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(serviceIntent)
@@ -227,5 +265,6 @@ class MainActivity : Activity() {
 
     companion object {
         private const val REQUEST_CAPTURE = 7204
+        private const val REQUEST_AUDIO_PERMISSION = 7205
     }
 }
