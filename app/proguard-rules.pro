@@ -1,0 +1,1 @@
+# Cold Clipador shrinker rules
