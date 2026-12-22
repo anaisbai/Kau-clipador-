@@ -42,6 +42,7 @@ class CaptureService : Service() {
     private var trackIndex = -1
     private var muxerStarted = false
     private var muxerFinalized = false
+    @Volatile private var encoderReachedEos = false
     private var outputWidth = 0
     private var outputHeight = 0
 
@@ -132,6 +133,7 @@ class CaptureService : Service() {
         outputFile = file
         muxer = MediaMuxer(file.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
         muxerFinalized = false
+        encoderReachedEos = false
         codec.start()
 
         virtualDisplay = activeProjection.createVirtualDisplay(
@@ -172,7 +174,10 @@ class CaptureService : Service() {
                         }
                         val endOfStream = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
                         codec.releaseOutputBuffer(index, false)
-                        if (endOfStream) break
+                        if (endOfStream) {
+                            encoderReachedEos = true
+                            break
+                        }
                     }
                 }
             }
@@ -217,14 +222,14 @@ class CaptureService : Service() {
         projection = null
         val file = outputFile
         if (file != null) {
-            if (file.exists() && file.length() > 0L && muxerFinalized) {
+            if (file.exists() && file.length() > 0L && muxerFinalized && encoderReachedEos) {
                 try {
                     publishToGallery(file)
                 } catch (error: Exception) {
                     Log.e(TAG, "Could not publish recording to gallery", error)
                 }
             }
-            if (!file.exists() || file.length() == 0L || isPublished(file) || !muxerFinalized) file.delete()
+            if (!file.exists() || file.length() == 0L || isPublished(file) || !muxerFinalized || !encoderReachedEos) file.delete()
         }
         outputFile = null
         stopForeground(STOP_FOREGROUND_REMOVE)
