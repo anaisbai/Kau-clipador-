@@ -66,3 +66,57 @@ class CaptureConfigTest {
         }
     }
 }
+
+
+class CaptureSessionStateTest {
+    @Test fun manualSessionCanPauseResumeAndStop() {
+        val session = CaptureSessionState()
+        session.begin(CaptureSessionState.Mode.MANUAL)
+        session.markReady()
+        assertEquals(CaptureSessionState.State.MANUAL_RECORDING, session.state())
+        session.pauseManual()
+        assertEquals(CaptureSessionState.State.MANUAL_PAUSED, session.state())
+        session.resumeManual()
+        assertEquals(CaptureSessionState.State.MANUAL_RECORDING, session.state())
+        session.stop()
+        session.finishStop()
+        assertEquals(CaptureSessionState.State.IDLE, session.state())
+        org.junit.Assert.assertNull(session.mode())
+    }
+
+    @Test fun clipBufferRejectsManualPauseAndResume() {
+        val session = CaptureSessionState()
+        session.begin(CaptureSessionState.Mode.CLIP_BUFFER)
+        session.markReady()
+        assertEquals(CaptureSessionState.State.BUFFERING, session.state())
+        org.junit.Assert.assertThrows(IllegalStateException::class.java) { session.pauseManual() }
+        org.junit.Assert.assertThrows(IllegalStateException::class.java) { session.resumeManual() }
+    }
+
+    @Test fun sessionCannotRestartBeforeResourcesAreReleased() {
+        val session = CaptureSessionState()
+        session.begin(CaptureSessionState.Mode.MANUAL)
+        org.junit.Assert.assertThrows(IllegalStateException::class.java) {
+            session.begin(CaptureSessionState.Mode.CLIP_BUFFER)
+        }
+        session.markReady()
+        session.stop()
+        org.junit.Assert.assertThrows(IllegalStateException::class.java) {
+            session.begin(CaptureSessionState.Mode.CLIP_BUFFER)
+        }
+        session.finishStop()
+        session.requireConfigurable()
+        session.begin(CaptureSessionState.Mode.CLIP_BUFFER)
+        session.markReady()
+        assertEquals(CaptureSessionState.State.BUFFERING, session.state())
+    }
+
+    @Test fun invalidLifecycleTransitionsAreRejected() {
+        val session = CaptureSessionState()
+        org.junit.Assert.assertThrows(IllegalStateException::class.java) { session.markReady() }
+        org.junit.Assert.assertThrows(IllegalStateException::class.java) { session.pauseManual() }
+        org.junit.Assert.assertThrows(IllegalStateException::class.java) { session.resumeManual() }
+        org.junit.Assert.assertThrows(IllegalStateException::class.java) { session.stop() }
+        org.junit.Assert.assertThrows(IllegalStateException::class.java) { session.finishStop() }
+    }
+}
