@@ -19,7 +19,7 @@ import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.IBinder
-import android.os.SystemClock
+import android.view.Surface
 import android.util.Log
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
@@ -36,6 +36,7 @@ class CaptureService : Service() {
     private var projection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
     private var encoder: MediaCodec? = null
+    private var inputSurface: Surface? = null
     private var muxer: MediaMuxer? = null
     private var drainThread: Thread? = null
     private var outputFile: File? = null
@@ -127,8 +128,11 @@ class CaptureService : Service() {
         val codec = MediaCodec.createByCodecName(codecName)
         encoder = codec
         codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-        val inputSurface = codec.createInputSurface()
-        val file = File(getExternalFilesDir("recordings"), "coldclip_${System.currentTimeMillis()}.mp4")
+        val surface = codec.createInputSurface()
+        inputSurface = surface
+        val recordingDirectory = getExternalFilesDir("recordings")
+            ?: error("External recordings directory is unavailable")
+        val file = File(recordingDirectory, "coldclip_${System.currentTimeMillis()}.mp4")
         file.parentFile?.let { check(it.exists() || it.mkdirs()) }
         outputFile = file
         muxer = MediaMuxer(file.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
@@ -142,7 +146,7 @@ class CaptureService : Service() {
             height,
             resources.displayMetrics.densityDpi,
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-            inputSurface,
+            surface,
             null,
             null
         ) ?: error("Could not create virtual display")
@@ -204,6 +208,8 @@ class CaptureService : Service() {
     private fun finishResources() {
         try { virtualDisplay?.release() } catch (_: Exception) { }
         virtualDisplay = null
+        try { inputSurface?.release() } catch (_: Exception) { }
+        inputSurface = null
         try { encoder?.stop() } catch (_: Exception) { }
         try { encoder?.release() } catch (_: Exception) { }
         encoder = null
