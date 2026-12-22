@@ -105,6 +105,37 @@ class SegmentRingBufferTest {
         }
     }
 
+    @Test fun overlappingExportsKeepSharedSegmentsUntilBothFinish() {
+        val dir = Files.createTempDirectory("coldclip-overlapping-exports").toFile()
+        try {
+            val ring = SegmentRingBuffer(dir, retentionSeconds = 300, maxSegments = 2)
+            val now = System.currentTimeMillis()
+            val first = createSegmentFile(dir, "shared-first.mp4")
+            val second = createSegmentFile(dir, "shared-second.mp4")
+            val newest = createSegmentFile(dir, "freshest.mp4")
+            ring.addSegment(SegmentRingBuffer.Segment(first, now - 4_000L, now - 3_000L))
+            ring.addSegment(SegmentRingBuffer.Segment(second, now - 2_000L, now - 1_000L))
+
+            val exportA = ring.acquireWindow(now, 10)
+            val exportB = ring.acquireWindow(now, 10)
+            ring.addSegment(SegmentRingBuffer.Segment(newest, now, now + 500L))
+
+            ring.releaseWindow(exportA, now + 500L)
+            assertTrue(first.exists())
+            assertTrue(second.exists())
+            assertTrue(newest.exists())
+            assertEquals(3, ring.count())
+
+            ring.releaseWindow(exportB, now + 500L)
+            assertFalse(first.exists())
+            assertTrue(second.exists())
+            assertTrue(newest.exists())
+            assertEquals(2, ring.count())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     private fun createSegmentFile(dir: java.io.File, name: String): java.io.File =
         java.io.File(dir, name).apply { writeBytes(byteArrayOf(1, 2, 3)) }
 }
