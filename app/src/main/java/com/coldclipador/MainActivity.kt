@@ -1,53 +1,53 @@
 package com.coldclipador
 
 import android.app.Activity
+import android.content.Intent
+import android.hardware.display.DisplayManager
+import android.media.projection.MediaProjectionManager
+import android.os.Build
 import android.os.Bundle
+import android.util.DisplayMetrics
 import android.view.Gravity
 import android.view.View
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
+import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.Spinner
 import android.widget.TextView
+import android.widget.Toast
+import com.coldclipador.capture.CaptureService
 
 class MainActivity : Activity() {
     private val preferences by lazy { getSharedPreferences("capture_settings", MODE_PRIVATE) }
+    private var statusLabel: TextView? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(24, 32, 24, 24)
+            setPadding(24, 24, 24, 24)
         }
 
-        fun label(value: String, size: Float = 18f) {
-            root.addView(TextView(this).apply {
+        fun label(value: String, size: Float = 18f): TextView {
+            return TextView(this).apply {
                 text = value
                 textSize = size
-                setPadding(0, 12, 0, 8)
-            })
+                setPadding(0, 10, 0, 6)
+                root.addView(this)
+            }
         }
 
         fun setting(title: String, key: String, values: List<String>, defaultValue: String) {
             label(title)
             val spinner = Spinner(this)
-            spinner.adapter = ArrayAdapter(
-                this,
-                android.R.layout.simple_spinner_dropdown_item,
-                values
-            )
+            spinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, values)
             val saved = preferences.getString(key, defaultValue) ?: defaultValue
-            val initial = values.indexOf(saved).let { if (it >= 0) it else 0 }
-            spinner.setSelection(initial, false)
+            spinner.setSelection(values.indexOf(saved).let { if (it >= 0) it else 0 }, false)
             spinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
                 override fun onNothingSelected(parent: AdapterView<*>?) = Unit
-                override fun onItemSelected(
-                    parent: AdapterView<*>?,
-                    view: View?,
-                    position: Int,
-                    id: Long
-                ) {
+                override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
                     preferences.edit().putString(key, values[position]).apply()
                 }
             }
@@ -55,31 +55,84 @@ class MainActivity : Activity() {
         }
 
         label("COLD CLIPADOR", 26f)
-        label("Gravador de tela leve", 15f)
+        label("Primeira versão de captura de vídeo", 15f)
         setting("Resolução", "resolution", listOf("480p", "720p", "1080p", "2K"), "480p")
-        setting(
-            "Duração do clipe",
-            "clip_duration",
-            listOf("30 segundos", "60 segundos", "2 minutos", "5 minutos"),
-            "30 segundos"
-        )
-        setting(
-            "Áudio",
-            "audio_mode",
-            listOf("Áudio interno", "Microfone", "Interno + microfone"),
-            "Áudio interno"
-        )
-        setting(
-            "Máximo de clipes guardados",
-            "max_saved_clips",
-            listOf("10", "25", "50", "100"),
-            "100"
-        )
-        label("Modos", 20f)
-        label("Clipe retroativo — em desenvolvimento", 14f)
-        label("Gravação manual — em desenvolvimento", 14f)
-        label("Bolinha flutuante — em desenvolvimento", 14f)
-        label("Esta versão salva as preferências, mas ainda não grava vídeos.", 13f)
+        setting("FPS", "fps", listOf("30", "60"), "30")
+        setting("Bitrate", "bitrate", listOf("4 Mbps", "6 Mbps", "8 Mbps", "12 Mbps"), "4 Mbps")
+
+        val start = Button(this).apply {
+            text = "Iniciar gravação de tela"
+            setOnClickListener {
+                val manager = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                @Suppress("DEPRECATION")
+                startActivityForResult(manager.createScreenCaptureIntent(), REQUEST_CAPTURE)
+            }
+        }
+        root.addView(start)
+
+        val stop = Button(this).apply {
+            text = "Parar gravação"
+            setOnClickListener {
+                startService(Intent(this@MainActivity, CaptureService::class.java).setAction(CaptureService.ACTION_STOP))
+                statusLabel?.text = "Solicitação para parar enviada."
+            }
+        }
+        root.addView(stop)
+        statusLabel = label("Pronto. A gravação de vídeo ainda está em fase inicial.", 14f)
+        label("Áudio, clipes retroativos, pausa e bolinha flutuante ainda não estão disponíveis.", 13f)
         setContentView(root)
+    }
+
+    @Deprecated("Uses the platform screen-capture consent result")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQUEST_CAPTURE) return
+        if (resultCode != RESULT_OK || data == null) {
+            statusLabel?.text = "Permissão de captura não concedida."
+            return
+        }
+
+        val metrics = DisplayMetrics()
+        @Suppress("DEPRECATION")
+        windowManager.defaultDisplay.getRealMetrics(metrics)
+        val sourceLong = maxOf(metrics.widthPixels, metrics.heightPixels)
+        val sourceShort = minOf(metrics.widthPixels, metrics.heightPixels)
+        val selectedShort = when (preferences.getString("resolution", "480p")) {
+            "720p" -> 720
+            "1080p" -> 1080
+            "2K" -> 1440
+            else -> 480
+        }
+        val outputHeight = selectedShort
+        val outputWidth = ((selectedShort.toDouble() * sourceLong / sourceShort).toInt() / 2) * 2
+        val fps = preferences.getString("fps", "30")?.toIntOrNull() ?: 30
+        val bitrate = when (preferences.getString("bitrate", "4 Mbps")) {
+            "6 Mbps" -> 6_000_000
+            "8 Mbps" -> 8_000_000
+            "12 Mbps" -> 12_000_000
+            else -> 4_000_000
+        }
+
+        val serviceIntent = Intent(this, CaptureService::class.java).apply {
+            action = CaptureService.ACTION_START
+            putExtra(CaptureService.EXTRA_RESULT_CODE, resultCode)
+            putExtra(CaptureService.EXTRA_RESULT_DATA, data)
+            putExtra(CaptureService.EXTRA_WIDTH, outputWidth)
+            putExtra(CaptureService.EXTRA_HEIGHT, outputHeight)
+            putExtra(CaptureService.EXTRA_FPS, fps)
+            putExtra(CaptureService.EXTRA_BITRATE, bitrate)
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(serviceIntent)
+            else startService(serviceIntent)
+            statusLabel?.text = "Solicitação de gravação enviada. Confira a notificação."
+        } catch (error: Exception) {
+            statusLabel?.text = "Não foi possível iniciar: ${error.message ?: "erro do Android"}"
+            Toast.makeText(this, "Falha ao iniciar a captura.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    companion object {
+        private const val REQUEST_CAPTURE = 7204
     }
 }
