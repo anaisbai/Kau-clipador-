@@ -204,7 +204,12 @@ class CaptureService : Service() {
                     index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                         check(!muxerStarted) { "Encoder output format changed more than once" }
                         trackIndex = muxer!!.addTrack(codec.outputFormat)
-                        val segmentDirectory = File(cacheDir, "retro_segments")
+                        val segmentDirectory = getExternalFilesDir("retro_segments")
+                            ?: File(filesDir, "retro_segments")
+                        // Remove stale segments left by a previous process that was killed.
+                        segmentDirectory.listFiles()?.forEach { stale ->
+                            if (stale.isFile && stale.name.startsWith("retro_")) stale.delete()
+                        }
                         val ring = SegmentRingBuffer(segmentDirectory, retentionSeconds = 300, maxSegments = 512)
                         segmentRing = ring
                         rollingWriter = RollingMp4SegmentWriter(segmentDirectory, segmentDurationUs = 5_000_000L) { segment ->
