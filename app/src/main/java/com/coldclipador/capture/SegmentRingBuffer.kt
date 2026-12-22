@@ -22,7 +22,11 @@ class SegmentRingBuffer(
     init {
         require(retentionSeconds > 0)
         require(maxSegments in 1..512)
-        if (!directory.exists()) directory.mkdirs()
+        if (!directory.exists()) {
+            check(directory.mkdirs() || directory.isDirectory) {
+                "Não foi possível criar a pasta temporária dos clipes."
+            }
+        }
     }
 
     /** Register only a completed, non-empty segment. */
@@ -70,11 +74,12 @@ class SegmentRingBuffer(
             val segment = iterator.next()
             val expired = segment.endedAtMs <= cutoff
             val overLimit = segments.size > maxSegments
-            if ((expired || overLimit) &&
-                segment.file.canonicalPath !in protectedPaths
-            ) {
-                segment.file.delete()
-                iterator.remove()
+            val path = segment.file.canonicalPath
+            if ((expired || overLimit) && path !in protectedPaths) {
+                // Keep failed deletions indexed so a later prune can retry.
+                if (!segment.file.exists() || segment.file.delete()) {
+                    iterator.remove()
+                }
             }
         }
     }
