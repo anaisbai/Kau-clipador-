@@ -7,11 +7,7 @@ import android.media.MediaMuxer
 import java.io.File
 import java.nio.ByteBuffer
 
-/**
- * Remuxes a complete set of finalized rolling video segments into one MP4.
- * The first segment begins at a keyframe, so the exported clip remains decodable.
- * The leading GOP may make the result slightly longer than the requested window.
- */
+/** Remuxes finalized video+AAC segments into one synchronized retroactive MP4. */
 class RetroClipExporter {
     fun export(
         segments: List<SegmentRingBuffer.Segment>,
@@ -26,37 +22,58 @@ class RetroClipExporter {
         require(outputEndUs > outputStartUs)
 
         var muxer: MediaMuxer? = null
-        var outputTrack = -1
         var started = false
+        val outputTracksByMime = linkedMapOf<String, Int>()
         try {
-            ordered.forEachIndexed { index, segment ->
+            ordered.forEachIndexed { segmentIndex, segment ->
                 require(segment.file.isFile && segment.file.length() > 0L) {
                     "Um segmento do buffer não está disponível."
                 }
-                MediaExtractor().useExtractor { extractor ->
+                val extractor = MediaExtractor()
+                try {
                     extractor.setDataSource(segment.file.absolutePath)
-                    val track = (0 until extractor.trackCount).firstOrNull { trackIndex ->
-                        extractor.getTrackFormat(trackIndex).getString(MediaFormat.KEY_MIME)
-                            ?.startsWith("video/") == true
-                    } ?: error("Segmento sem trilha de vídeo")
-                    val format = extractor.getTrackFormat(track)
+                    val selectedTracks = (0 until extractor.trackCount).mapNotNull { trackIndex ->
+                        val format = extractor.getTrackFormat(trackIndex)
+                        val mime = format.getString(MediaFormat.KEY_MIME) ?: return@mapNotNull null
+                        if (mime.startsWith("video/") || mime.startsWith("audio/")) {
+                            Triple(trackIndex, mime, format)
+                        } else null
+                    }
+                    require(selectedTracks.any { it.second.startsWith("video/") }) {
+                        "Segmento sem trilha de vídeo"
+                    }
+                    require(selectedTracks.any { it.second.startsWith("audio/") }) {
+                        "Segmento sem trilha de áudio AAC"
+                    }
+
                     if (muxer == null) {
                         output.parentFile?.let { check(it.exists() || it.mkdirs()) }
-                        muxer = MediaMuxer(output.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-                        outputTrack = muxer!!.addTrack(format)
+                        muxer = MediaMuxer(
+                            output.absolutePath,
+                            MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4
+                        )
+                        selectedTracks.forEach { (_, mime, format) ->
+                            check(mime !in outputTracksByMime) { "Trilha duplicada no segmento" }
+                            outputTracksByMime[mime] = muxer!!.addTrack(format)
+                        }
                         muxer!!.start()
                         started = true
+                    } else {
+                        selectedTracks.forEach { (_, mime, _) ->
+                            require(mime in outputTracksByMime) {
+                                "As trilhas de áudio/vídeo mudaram entre segmentos"
+                            }
+                        }
                     }
-                    extractor.selectTrack(track)
-                    if (index == 0) {
-                        // Seek to the closest preceding sync frame; this trims most of
-                        // the segment lead-in while preserving a decodable first GOP.
+
+                    selectedTracks.forEach { (trackIndex, _, _) -> extractor.selectTrack(trackIndex) }
+                    if (segmentIndex == 0) {
                         extractor.seekTo(outputStartUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
                     }
-                    val maxInput = if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
-                        format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE).coerceAtLeast(256 * 1024)
-                    } else {
-                        4 * 1024 * 1024
+                    val maxInput = selectedTracks.maxOf { (_, _, format) ->
+                        if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
+                            format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE).coerceAtLeast(256 * 1024)
+                        } else 4 * 1024 * 1024
                     }
                     val buffer = ByteBuffer.allocateDirect(maxInput)
                     val info = MediaCodec.BufferInfo()
@@ -65,18 +82,18 @@ class RetroClipExporter {
                         if (size < 0) break
                         val pts = extractor.sampleTime
                         if (pts > outputEndUs) break
-                        // Keep the first segment's leading keyframe/GOP. Later
-                        // segments start at keyframes and are copied in timestamp order.
-                        val codecFlags = if (extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0) {
-                            MediaCodec.BUFFER_FLAG_KEY_FRAME
-                        } else {
-                            0
-                        }
-                        info.set(0, size, pts, codecFlags)
-                        muxer!!.writeSampleData(outputTrack, buffer, info)
+                        val sourceTrack = extractor.sampleTrackIndex
+                        val mime = selectedTracks.first { it.first == sourceTrack }.second
+                        val flags = if (mime.startsWith("video/") &&
+                            extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0
+                        ) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
+                        info.set(0, size, pts, flags)
+                        muxer!!.writeSampleData(outputTracksByMime.getValue(mime), buffer, info)
                         extractor.advance()
                         buffer.clear()
                     }
+                } finally {
+                    extractor.release()
                 }
             }
             check(started) { "Nenhum quadro foi exportado." }
@@ -91,9 +108,5 @@ class RetroClipExporter {
         } finally {
             try { muxer?.release() } catch (_: Exception) { }
         }
-    }
-
-    private inline fun <T> MediaExtractor.useExtractor(block: (MediaExtractor) -> T): T {
-        try { return block(this) } finally { release() }
     }
 }
