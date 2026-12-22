@@ -240,13 +240,16 @@ class CaptureService : Service() {
                 val sampleInfo = MediaCodec.BufferInfo().apply {
                     set(0, sample.bytes.size, sample.pts, sample.flags)
                 }
-                val sampleBuffer = ByteBuffer.wrap(sample.bytes)
+                val sampleBuffer = ByteBuffer.allocateDirect(sample.bytes.size).apply {
+                    put(sample.bytes)
+                    flip()
+                }
                 muxer!!.writeSampleData(target, sampleBuffer, sampleInfo)
                 val rollingInfo = MediaCodec.BufferInfo().apply {
                     set(0, sample.bytes.size, sample.pts, sample.flags)
                 }
-                if (sample.audio) rollingWriter?.writeAudio(ByteBuffer.wrap(sample.bytes), rollingInfo)
-                else rollingWriter?.writeVideo(ByteBuffer.wrap(sample.bytes), rollingInfo)
+                if (sample.audio) rollingWriter?.writeAudio(sampleBuffer, rollingInfo)
+                else rollingWriter?.writeVideo(sampleBuffer, rollingInfo)
             }
             pending.clear()
             pendingBytes = 0
@@ -268,9 +271,12 @@ class CaptureService : Service() {
             } else {
                 val target = if (isAudio) audioTrackIndex else trackIndex
                 val outInfo = MediaCodec.BufferInfo().apply {
-                    set(0, copy.size, sampleInfo.presentationTimeUs, sampleInfo.flags)
+                    set(sampleInfo.offset, sampleInfo.size, sampleInfo.presentationTimeUs, sampleInfo.flags)
                 }
-                muxer!!.writeSampleData(target, ByteBuffer.wrap(copy), outInfo)
+                val directBuffer = buffer.duplicate()
+                directBuffer.position(sampleInfo.offset)
+                directBuffer.limit(sampleInfo.offset + sampleInfo.size)
+                muxer!!.writeSampleData(target, directBuffer, outInfo)
             }
         }
 
