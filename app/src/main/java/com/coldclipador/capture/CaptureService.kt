@@ -218,11 +218,13 @@ class CaptureService : Service() {
     private fun finishResources() {
         try { virtualDisplay?.release() } catch (_: Exception) { }
         virtualDisplay = null
-        try { inputSurface?.release() } catch (_: Exception) { }
-        inputSurface = null
+        // Stop/release the codec before releasing its input Surface. Releasing the
+        // Surface first can race codec teardown on some vendor MediaCodec drivers.
         try { encoder?.stop() } catch (_: Exception) { }
         try { encoder?.release() } catch (_: Exception) { }
         encoder = null
+        try { inputSurface?.release() } catch (_: Exception) { }
+        inputSurface = null
         try {
             if (muxerStarted) {
                 muxer?.stop()
