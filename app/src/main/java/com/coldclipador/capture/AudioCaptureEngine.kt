@@ -156,7 +156,7 @@ class AudioCaptureEngine(
                     Thread.sleep(10)
                     continue
                 }
-                val playback = if (playbackRecord != null playbackQueue.poll(100, TimeUnit.MILLISECONDS) else null
+                val playback = if (playbackRecord != null) playbackQueue.poll(100, TimeUnit.MILLISECONDS) else null
                 val microphone = if (microphoneRecord != null) microphoneQueue.poll(100, TimeUnit.MILLISECONDS) else null
                 if ((playbackRecord != null && playback == null) ||
                     (microphoneRecord != null && microphone == null)
