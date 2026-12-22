@@ -30,8 +30,8 @@ class AudioCaptureEngine(
 ) {
     private val running = AtomicBoolean(false)
     @Volatile private var paused = false
-    private val playbackQueue = ArrayBlockingQueue<ShortArray>(12)
-    private val microphoneQueue = ArrayBlockingQueue<ShortArray>(12)
+    private val playbackQueue = PcmBlockQueue()
+    private val microphoneQueue = PcmBlockQueue()
     private val readerThreads = mutableListOf<Thread>()
     private var playbackRecord: AudioRecord? = null
     private var microphoneRecord: AudioRecord? = null
@@ -120,22 +120,20 @@ class AudioCaptureEngine(
         }
     }
 
-    private fun startReader(record: AudioRecord, queue: ArrayBlockingQueue<ShortArray>, label: String) {
+    private fun startReader(record: AudioRecord, queue: PcmBlockQueue, label: String) {
         val thread = Thread({
             Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
             try {
                 while (running.get()) {
-                    val block = ShortArray(FRAME_SAMPLES)
+                    val block = queue.obtain()
                     var filled = 0
                     while (running.get() && filled < FRAME_SAMPLES) {
                         val count = record.read(block, filled, FRAME_SAMPLES - filled)
                         if (count < 0) throw IllegalStateException("$label audio read failed: $count")
                         filled += count
                     }
-                    if (filled == FRAME_SAMPLES && running.get() && !queue.offer(block)) {
-                        queue.poll()
-                        queue.offer(block)
-                    }
+                    if (filled == FRAME_SAMPLES && running.get()) queue.offer(block)
+                    else queue.recycle(block)
                 }
             } catch (error: Throwable) {
                 if (running.get()) onFailure(error)
@@ -183,6 +181,8 @@ class AudioCaptureEngine(
                     continue
                 }
                 Pcm16Mixer.mix(playback, microphone, mixedPcm)
+                if (playback != null) playbackQueue.recycle(playback)
+                if (microphone != null) microphoneQueue.recycle(microphone)
                 for (sample in mixedPcm) input.putShort(sample)
                 encoder.queueInputBuffer(inputIndex, 0, bytesNeeded, ptsUs, 0)
                 ptsUs += frameDurationUs
@@ -246,6 +246,35 @@ class AudioCaptureEngine(
         codec = null
         playbackQueue.clear()
         microphoneQueue.clear()
+    }
+
+    private class PcmBlockQueue {
+        private val ready = ArrayBlockingQueue<ShortArray>(12)
+        private val reusable = ArrayBlockingQueue<ShortArray>(12).apply {
+            repeat(12) { offer(ShortArray(FRAME_SAMPLES)) }
+        }
+
+        fun obtain(): ShortArray = reusable.poll() ?: ShortArray(FRAME_SAMPLES)
+
+        fun offer(block: ShortArray) {
+            if (!ready.offer(block)) {
+                ready.poll()?.let(::recycle)
+                if (!ready.offer(block)) recycle(block)
+            }
+        }
+
+        fun poll(timeout: Long, unit: TimeUnit): ShortArray? = ready.poll(timeout, unit)
+
+        fun recycle(block: ShortArray) {
+            reusable.offer(block)
+        }
+
+        fun clear() {
+            while (true) {
+                val block = ready.poll() ?: break
+                recycle(block)
+            }
+        }
     }
 
     private companion object {
