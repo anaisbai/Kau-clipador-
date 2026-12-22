@@ -11,9 +11,9 @@ class SegmentRingBufferTest {
         val dir = Files.createTempDirectory("coldclip-ring").toFile()
         try {
             val ring = SegmentRingBuffer(dir, retentionSeconds = 300, maxSegments = 2)
-            val base = 1_000_000L
+            val base = System.currentTimeMillis()
             val files = (0..2).map { index ->
-                FileForTest.create(dir, "segment$index.mp4")
+                createSegmentFile(dir, "segment$index.mp4")
             }
             files.forEachIndexed { index, file ->
                 val start = base + index * 1_000L
@@ -28,24 +28,31 @@ class SegmentRingBufferTest {
         }
     }
 
-    @Test fun acquiredWindowProtectsSegmentsUntilReleased() {
+    @Test fun acquiredWindowProtectsSegmentsDuringConcurrentPruning() {
         val dir = Files.createTempDirectory("coldclip-window").toFile()
         try {
-            val ring = SegmentRingBuffer(dir, retentionSeconds = 30, maxSegments = 10)
+            val ring = SegmentRingBuffer(dir, retentionSeconds = 300, maxSegments = 1)
             val now = System.currentTimeMillis()
-            val file = FileForTest.create(dir, "protected.mp4")
-            ring.addSegment(SegmentRingBuffer.Segment(file, now - 20_000L, now - 10_000L))
+            val protectedFile = createSegmentFile(dir, "protected.mp4")
+            ring.addSegment(
+                SegmentRingBuffer.Segment(protectedFile, now - 20_000L, now - 10_000L)
+            )
             val snapshot = ring.acquireWindow(now, 30)
-            assertEquals(1, snapshot.size)
+
+            val newerFile = createSegmentFile(dir, "newer.mp4")
+            ring.addSegment(SegmentRingBuffer.Segment(newerFile, now, now + 1_000L))
+
+            assertTrue(protectedFile.exists())
+            assertFalse(newerFile.exists())
+            assertEquals(1, ring.count())
+
             ring.releaseWindow(snapshot)
-            assertTrue(file.exists())
+            assertTrue(protectedFile.exists())
         } finally {
             dir.deleteRecursively()
         }
     }
 
-    private object FileForTest {
-        fun create(dir: java.io.File, name: String): java.io.File =
-            java.io.File(dir, name).apply { writeBytes(byteArrayOf(1, 2, 3)) }
-    }
+    private fun createSegmentFile(dir: java.io.File, name: String): java.io.File =
+        java.io.File(dir, name).apply { writeBytes(byteArrayOf(1, 2, 3)) }
 }
