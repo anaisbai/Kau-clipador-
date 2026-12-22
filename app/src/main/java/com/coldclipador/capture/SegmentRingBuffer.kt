@@ -56,13 +56,13 @@ class SegmentRingBuffer(
             selected
         }
 
-    fun releaseWindow(snapshot: List<Segment>) = synchronized(lock) {
+    fun releaseWindow(snapshot: List<Segment>, nowMs: Long) = synchronized(lock) {
         snapshot.forEach {
             val path = it.file.canonicalPath
             val count = protectedPaths[path] ?: 0
             if (count <= 1) protectedPaths.remove(path) else protectedPaths[path] = count - 1
         }
-        pruneLocked(System.currentTimeMillis())
+        pruneLocked(nowMs)
     }
 
     fun count(): Int = synchronized(lock) { segments.size }
