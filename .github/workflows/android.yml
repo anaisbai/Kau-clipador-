@@ -4,7 +4,8 @@ on: [push, workflow_dispatch]
 
 concurrency:
   group: cold-clipador-${{ github.ref }}
-  cancel-in-progress: true
+  # Do not cancel release validation when another commit is pushed.
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -52,5 +53,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: cold-clipador-debug
-          path: app/build/outputs/apk/debug/*.apk
+          path: |
+            app/build/outputs/apk/debug/*.apk
+            app/build/outputs/apk/release/*.apk
           if-no-files-found: error
+          retention-days: 3
