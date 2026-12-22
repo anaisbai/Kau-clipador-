@@ -58,6 +58,45 @@ class SegmentRingBuffer(
             selected
         }
 
+    /**
+     * Acquire a window only when finalized segments cover the requested timeline.
+     * Returns an empty list rather than silently exporting a short clip when the
+     * buffer is still warming up or a segment is missing. toleranceMs permits
+     * small boundary jitter between independently finalized segments.
+     */
+    fun acquireCompleteWindow(
+        nowMs: Long,
+        durationSeconds: Int,
+        toleranceMs: Long = 100L
+    ): List<Segment> = synchronized(lock) {
+        require(durationSeconds > 0)
+        require(toleranceMs >= 0L)
+        pruneLocked(nowMs)
+        val fromMs = nowMs - durationSeconds * 1_000L
+        val selected = segments.filter {
+            it.endedAtMs > fromMs && it.startedAtMs < nowMs
+        }.sortedBy { it.startedAtMs }
+
+        if (selected.isEmpty()) return@synchronized emptyList()
+        if (selected.first().startedAtMs > fromMs + toleranceMs) {
+            return@synchronized emptyList()
+        }
+        if (selected.last().endedAtMs < nowMs - toleranceMs) {
+            return@synchronized emptyList()
+        }
+        if (selected.zipWithNext().any { (previous, next) ->
+                next.startedAtMs - previous.endedAtMs > toleranceMs
+            }) {
+            return@synchronized emptyList()
+        }
+
+        selected.forEach {
+            val path = it.file.canonicalPath
+            protectedPaths[path] = (protectedPaths[path] ?: 0) + 1
+        }
+        selected
+    }
+
     /** Pass a timestamp from the same monotonic clock used for segment timestamps. */
     fun releaseWindow(snapshot: List<Segment>, nowMs: Long) = synchronized(lock) {
         snapshot.forEach {
