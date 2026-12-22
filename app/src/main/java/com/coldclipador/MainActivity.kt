@@ -17,6 +17,7 @@ import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import com.coldclipador.capture.CaptureService
+import com.coldclipador.capture.EncoderCapabilityChecker
 
 class MainActivity : Activity() {
     private val preferences by lazy { getSharedPreferences("capture_settings", MODE_PRIVATE) }
@@ -111,6 +112,19 @@ class MainActivity : Activity() {
             "8 Mbps" -> 8_000_000
             "12 Mbps" -> 12_000_000
             else -> 4_000_000
+        }
+
+        val supportedEncoder = try {
+            EncoderCapabilityChecker.findSupportedAvcEncoder(
+                outputWidth, outputHeight, fps, bitrate
+            )
+        } catch (error: Exception) {
+            null
+        }
+        if (supportedEncoder == null) {
+            statusLabel?.text = "Este aparelho não confirmou suporte para essa resolução, FPS e bitrate."
+            Toast.makeText(this, "Escolha uma configuração compatível com o encoder.", Toast.LENGTH_LONG).show()
+            return
         }
 
         val serviceIntent = Intent(this, CaptureService::class.java).apply {
