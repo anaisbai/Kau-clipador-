@@ -89,10 +89,11 @@ class CaptureService : Service() {
                 audioMode = try { AudioMode.valueOf(intent.getStringExtra(EXTRA_AUDIO_MODE) ?: AudioMode.INTERNAL.name) }
                     catch (_: Exception) { AudioMode.INTERNAL }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    val foregroundTypes = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or
-                        if (audioMode == AudioMode.MICROPHONE || audioMode == AudioMode.INTERNAL_AND_MICROPHONE) {
-                            ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-                        } else 0
+                    val microphoneType = if (
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+                        (audioMode == AudioMode.MICROPHONE || audioMode == AudioMode.INTERNAL_AND_MICROPHONE)
+                    ) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
+                    val foregroundTypes = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or microphoneType
                     startForeground(
                         NOTIFICATION_ID,
                         buildNotification(),
