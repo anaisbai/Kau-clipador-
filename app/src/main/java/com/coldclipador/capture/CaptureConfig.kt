@@ -23,7 +23,7 @@ data class CaptureConfig(
     init {
         require(shortSide in setOf(480, 720, 1080, 1440)) { "Resolução não reconhecida" }
         require(frameRate in setOf(30, 60)) { "FPS não suportado pela configuração" }
-        require(videoBitrate in 1_000_000..80_000_000) { "Bitrate fora do intervalo seguro" }
+        require(videoBitrate in 4_000_000..100_000_000) { "Bitrate deve ficar entre 4 e 100 Mbps" }
         require(maxSavedClips in 1..100) { "O limite deve ficar entre 1 e 100 clipes" }
     }
 
