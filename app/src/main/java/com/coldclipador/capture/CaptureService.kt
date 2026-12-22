@@ -20,6 +20,13 @@ import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.IBinder
 import android.view.Surface
+import android.view.WindowManager
+import android.view.Gravity
+import android.view.View
+import android.graphics.PixelFormat
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
 import android.util.Log
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
@@ -46,6 +53,9 @@ class CaptureService : Service() {
     @Volatile private var encoderReachedEos = false
     private var outputWidth = 0
     private var outputHeight = 0
+    private var overlayManager: WindowManager? = null
+    private var overlayView: View? = null
+    @Volatile private var manuallyPaused = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -160,6 +170,7 @@ class CaptureService : Service() {
         ) ?: error("Could not create virtual display")
 
         drainThread = Thread({ drainEncoder(codec) }, "ColdClip-MP4-Writer").apply { start() }
+        showFloatingControls()
     }
 
     private fun drainEncoder(codec: MediaCodec) {
@@ -215,6 +226,7 @@ class CaptureService : Service() {
     private fun pauseManualCapture() {
         if (stopping.get()) return
         virtualDisplay?.setSurface(null)
+        manuallyPaused = true
     }
 
     @Synchronized
@@ -222,8 +234,50 @@ class CaptureService : Service() {
         if (stopping.get()) return
         val surface = inputSurface ?: return
         virtualDisplay?.setSurface(surface)
+        manuallyPaused = false
     }
 
+    private fun showFloatingControls() {
+        if (!android.provider.Settings.canDrawOverlays(this) || overlayView != null) return
+        val manager = getSystemService(WINDOW_SERVICE) as WindowManager
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(12, 10, 12, 10)
+            setBackgroundColor(0xDD202124.toInt())
+        }
+        panel.addView(TextView(this).apply {
+            text = "COLD CLIP • REC"
+            setTextColor(0xFFFFFFFF.toInt())
+            textSize = 12f
+            gravity = Gravity.CENTER
+        })
+        panel.addView(Button(this).apply {
+            text = "Pausar"
+            setOnClickListener {
+                if (manuallyPaused) resumeManualCapture() else pauseManualCapture()
+                text = if (manuallyPaused) "Retomar" else "Pausar"
+            }
+        })
+        panel.addView(Button(this).apply {
+            text = "Parar e salvar"
+            setOnClickListener { stopCapture() }
+        })
+        val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY else WindowManager.LayoutParams.TYPE_PHONE
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, type,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply { gravity = Gravity.TOP or Gravity.END; x = 12; y = 180 }
+        try { manager.addView(panel, params); overlayManager = manager; overlayView = panel }
+        catch (error: Exception) { Log.w(TAG, "Could not display floating controls", error) }
+    }
+
+    private fun removeFloatingControls() {
+        val view = overlayView ?: return
+        try { overlayManager?.removeView(view) } catch (_: Exception) { }
+        overlayView = null
+        overlayManager = null
+    }
     private fun stopCapture() {
         if (!stopping.compareAndSet(false, true)) return
         virtualDisplay?.release()
@@ -272,6 +326,7 @@ class CaptureService : Service() {
             if (!file.exists() || file.length() == 0L || isPublished(file) || !muxerFinalized || !encoderReachedEos) file.delete()
         }
         outputFile = null
+        removeFloatingControls()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
