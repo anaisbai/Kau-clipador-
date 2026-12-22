@@ -43,11 +43,13 @@ class SegmentRingBufferTest {
             ring.addSegment(SegmentRingBuffer.Segment(newerFile, now, now + 1_000L))
 
             assertTrue(protectedFile.exists())
-            assertFalse(newerFile.exists())
-            assertEquals(1, ring.count())
+            assertTrue(newerFile.exists())
+            assertEquals(2, ring.count())
 
             ring.releaseWindow(snapshot, System.currentTimeMillis())
-            assertTrue(protectedFile.exists())
+            assertFalse(protectedFile.exists())
+            assertTrue(newerFile.exists())
+            assertEquals(1, ring.count())
         } finally {
             dir.deleteRecursively()
         }
