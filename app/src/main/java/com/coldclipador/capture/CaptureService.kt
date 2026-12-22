@@ -135,7 +135,9 @@ class CaptureService : Service() {
     private fun drainEncoder(codec: MediaCodec) {
         val info = MediaCodec.BufferInfo()
         try {
-            while (!stopping.get()) {
+            // Keep draining after stop is requested until the encoder emits EOS;
+            // otherwise the final MP4 samples can be lost.
+            while (true) {
                 val index = codec.dequeueOutputBuffer(info, 10_000)
                 when {
                     index == MediaCodec.INFO_TRY_AGAIN_LATER -> Unit
