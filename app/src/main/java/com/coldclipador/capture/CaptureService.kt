@@ -216,6 +216,17 @@ class CaptureService : Service() {
             audioTrackIndex = muxer!!.addTrack(audioFormat!!)
             muxer!!.start()
             muxerStarted = true
+            val segmentDirectory = getExternalFilesDir("retro_segments")
+                ?: File(filesDir, "retro_segments")
+            segmentDirectory.listFiles()?.forEach { stale ->
+                if (stale.isFile && stale.name.startsWith("retro_")) stale.delete()
+            }
+            val ring = SegmentRingBuffer(segmentDirectory, retentionSeconds = 300, maxSegments = 512)
+            segmentRing = ring
+            rollingWriter = RollingMp4SegmentWriter(segmentDirectory, segmentDurationUs = 5_000_000L) { segment ->
+                ring.addSegment(segment)
+                Log.d(TAG, "Retro buffer segment finalized: ${segment.file.name}")
+            }.also { it.start(videoFormat!!, audioFormat!!) }
             pending.sortedBy { it.pts }.forEach { sample ->
                 val target = if (sample.audio) audioTrackIndex else trackIndex
                 val sampleInfo = MediaCodec.BufferInfo().apply {
@@ -223,12 +234,11 @@ class CaptureService : Service() {
                 }
                 val sampleBuffer = ByteBuffer.wrap(sample.bytes)
                 muxer!!.writeSampleData(target, sampleBuffer, sampleInfo)
-                if (!sample.audio) {
-                    val rollingInfo = MediaCodec.BufferInfo().apply {
-                        set(0, sample.bytes.size, sample.pts, sample.flags)
-                    }
-                    rollingWriter?.write(ByteBuffer.wrap(sample.bytes), rollingInfo)
+                val rollingInfo = MediaCodec.BufferInfo().apply {
+                    set(0, sample.bytes.size, sample.pts, sample.flags)
                 }
+                if (sample.audio) rollingWriter?.writeAudio(ByteBuffer.wrap(sample.bytes), rollingInfo)
+                else rollingWriter?.writeVideo(ByteBuffer.wrap(sample.bytes), rollingInfo)
             }
             pending.clear()
             pendingBytes = 0
@@ -266,19 +276,6 @@ class CaptureService : Service() {
                         index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                             check(videoFormat == null) { "Video output format changed more than once" }
                             videoFormat = codec.outputFormat
-                            val segmentDirectory = getExternalFilesDir("retro_segments")
-                                ?: File(filesDir, "retro_segments")
-                            segmentDirectory.listFiles()?.forEach { stale ->
-                                if (stale.isFile && stale.name.startsWith("retro_")) stale.delete()
-                            }
-                            val ring = SegmentRingBuffer(segmentDirectory, retentionSeconds = 300, maxSegments = 512)
-                            segmentRing = ring
-                            rollingWriter = RollingMp4SegmentWriter(
-                                segmentDirectory, segmentDurationUs = 5_000_000L
-                            ) { segment ->
-                                ring.addSegment(segment)
-                                Log.d(TAG, "Retro buffer segment finalized: ${segment.file.name}")
-                            }.also { it.start(videoFormat!!) }
                             startMuxerIfReady()
                             madeProgress = true
                         }
@@ -290,7 +287,7 @@ class CaptureService : Service() {
                                 performance.onEncodedFrame(info.presentationTimeUs)
                                 latestEncodedPtsUs = info.presentationTimeUs
                                 writeOrQueue(false, buffer, info)
-                                if (muxerStarted) rollingWriter?.write(buffer, info)
+                                if (muxerStarted) rollingWriter?.writeVideo(buffer, info)
                             }
                             videoEos = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
                             codec.releaseOutputBuffer(index, false)
@@ -313,6 +310,7 @@ class CaptureService : Service() {
                             val audioBuffer = audioCodec.getOutputBuffer(audioIndex)
                             if (audioBuffer != null && audioInfo.size > 0) {
                                 writeOrQueue(true, audioBuffer, audioInfo)
+                                if (muxerStarted) rollingWriter?.writeAudio(audioBuffer, audioInfo)
                             }
                             audioEos = audioInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
                             audioCodec.releaseOutputBuffer(audioIndex, false)
