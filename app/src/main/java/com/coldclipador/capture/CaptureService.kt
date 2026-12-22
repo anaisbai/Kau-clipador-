@@ -351,6 +351,12 @@ class CaptureService : Service() {
                 "Could not finalize gallery entry"
             }
             publishedFiles.add(source.absolutePath)
+            try {
+                GalleryClipRepository(contentResolver).enforceLimit()
+            } catch (error: Exception) {
+                // A gallery cleanup failure must never invalidate an already-saved recording.
+                Log.w(TAG, "Could not enforce the 100-video gallery limit", error)
+            }
         } catch (error: Exception) {
             contentResolver.delete(uri, null, null)
             throw error
