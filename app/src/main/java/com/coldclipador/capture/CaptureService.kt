@@ -349,6 +349,7 @@ class CaptureService : Service() {
     private fun pauseManualCapture() {
         if (stopping.get()) return
         virtualDisplay?.setSurface(null)
+        audioEngine?.setPaused(true)
         manuallyPaused = true
     }
 
@@ -357,6 +358,7 @@ class CaptureService : Service() {
         if (stopping.get()) return
         val surface = inputSurface ?: return
         virtualDisplay?.setSurface(surface)
+        audioEngine?.setPaused(false)
         manuallyPaused = false
     }
 
