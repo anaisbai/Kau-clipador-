@@ -25,6 +25,7 @@ class RollingMp4SegmentWriter(
     private var sequence = 0L
     private var closed = false
     @Volatile private var checkpointRequested = false
+    @Volatile private var checkpointRotationsRemaining = 0
     @Volatile private var checkpointLatch: CountDownLatch? = null
 
     init {
@@ -52,9 +53,12 @@ class RollingMp4SegmentWriter(
             finalizeSegment()
             openSegment()
             if (checkpointRequested) {
-                checkpointRequested = false
-                checkpointLatch?.countDown()
-                checkpointLatch = null
+                checkpointRotationsRemaining--
+                if (checkpointRotationsRemaining <= 0) {
+                    checkpointRequested = false
+                    checkpointLatch?.countDown()
+                    checkpointLatch = null
+                }
             }
         }
         writeSample(videoTrack, buffer, info)
@@ -79,13 +83,15 @@ class RollingMp4SegmentWriter(
     }
 
     /** Finalize at the next video keyframe so the snapshot has a fresh segment boundary. */
-    fun checkpointAtNextKeyFrame(timeoutMs: Long = 3_000L): Boolean {
+    fun checkpointAtNextKeyFrame(timeoutMs: Long = 7_000L): Boolean {
         val latch = CountDownLatch(1)
         checkpointLatch = latch
+        checkpointRotationsRemaining = 2
         checkpointRequested = true
         val completed = latch.await(timeoutMs, TimeUnit.MILLISECONDS)
         if (!completed) {
             checkpointRequested = false
+            checkpointRotationsRemaining = 0
             checkpointLatch = null
         }
         return completed
