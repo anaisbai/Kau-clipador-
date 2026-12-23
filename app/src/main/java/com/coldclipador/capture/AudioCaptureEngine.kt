@@ -109,10 +109,10 @@ class AudioCaptureEngine(
             microphoneRecord?.startRecording()
             playbackRecord?.let { startReader(it, playbackQueue, "Playback") }
             microphoneRecord?.let { startReader(it, microphoneQueue, "Microphone") }
-            inputThread = Thread({ feedPcm() }, "ColdClip-AudioMixer").apply {
-                priority = Process.THREAD_PRIORITY_AUDIO
-                start()
-            }
+            inputThread = Thread({
+                Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
+                feedPcm()
+            }, "ColdClip-AudioMixer").apply { start() }
             return aac
         } catch (error: Throwable) {
             stop()
