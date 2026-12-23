@@ -123,6 +123,30 @@ class CaptureService : Service() {
     private var pauseButton: Button? = null
     private val restoreBubble = Runnable { renderBubble() }
 
+    /** Rechecks the remote app-control flag without blocking the capture thread. */
+    private val remoteStatusPoll = object : Runnable {
+        override fun run() {
+            if (projection == null || sessionEnding) return
+            Thread({
+                val status = try {
+                    SupabaseControl.fetchStatus()
+                } catch (error: Exception) {
+                    Log.w(TAG, "Supabase status check failed; keeping the current session", error)
+                    null
+                }
+                mainHandler.post {
+                    if (projection == null || sessionEnding) return@post
+                    if (status != null && !SupabaseControl.isAllowed(status)) {
+                        showServiceMessage("Captura encerrada pelo controle remoto.")
+                        endSession()
+                    } else {
+                        mainHandler.postDelayed(this, REMOTE_STATUS_INTERVAL_MS)
+                    }
+                }
+            }, "ColdClip-SupabaseCheck").start()
+        }
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -216,6 +240,8 @@ class CaptureService : Service() {
             isActive = true
             showFloatingControls()
             if (!manualMode) startRecording()
+            mainHandler.removeCallbacks(remoteStatusPoll)
+            mainHandler.postDelayed(remoteStatusPoll, REMOTE_STATUS_INTERVAL_MS)
         } catch (error: Exception) {
             Log.e(TAG, "Unable to start screen capture", error)
             showServiceMessage("Não foi possível gravar: ${error.message ?: error.javaClass.simpleName}")
@@ -547,6 +573,7 @@ class CaptureService : Service() {
     }
 
     private fun closeSession() {
+        mainHandler.removeCallbacks(remoteStatusPoll)
         sessionEnding = true
         try { virtualDisplay?.release() } catch (_: Exception) { }
         virtualDisplay = null
@@ -943,5 +970,6 @@ class CaptureService : Service() {
         private const val MAX_IDLE_DRAINS_AFTER_STOP = 1_000
         private const val MAX_PENDING_MUXER_BYTES = 48 * 1024 * 1024
         private const val TAG = "ColdClipCapture"
+        private const val REMOTE_STATUS_INTERVAL_MS = 60_000L
     }
 }
