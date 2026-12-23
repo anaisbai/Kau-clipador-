@@ -1,5 +1,7 @@
 package com.coldclipador.capture
 
+import com.coldclipador.SupabaseControl
+
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
