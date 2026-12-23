@@ -24,6 +24,8 @@ class RetroClipExporter {
         var muxer: MediaMuxer? = null
         var started = false
         val outputTracksByMime = linkedMapOf<String, Int>()
+        val zeroUs = ordered.first().baseUs
+        val lastPtsByTrack = mutableMapOf<Int, Long>()
         try {
             ordered.forEachIndexed { segmentIndex, segment ->
                 require(segment.file.isFile && segment.file.length() > 0L) {
@@ -68,7 +70,10 @@ class RetroClipExporter {
 
                     selectedTracks.forEach { (trackIndex, _, _) -> extractor.selectTrack(trackIndex) }
                     if (segmentIndex == 0) {
-                        extractor.seekTo(outputStartUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                        extractor.seekTo(
+                            (outputStartUs - segment.baseUs).coerceAtLeast(0L),
+                            MediaExtractor.SEEK_TO_PREVIOUS_SYNC
+                        )
                     }
                     val maxInput = selectedTracks.maxOf { (_, _, format) ->
                         if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
@@ -80,15 +85,20 @@ class RetroClipExporter {
                     while (true) {
                         val size = extractor.readSampleData(buffer, 0)
                         if (size < 0) break
-                        val pts = extractor.sampleTime
-                        if (pts > outputEndUs) break
+                        val captureUs = segment.baseUs + extractor.sampleTime
+                        if (captureUs > outputEndUs) break
                         val sourceTrack = extractor.sampleTrackIndex
                         val mime = selectedTracks.first { it.first == sourceTrack }.second
                         val flags = if (mime.startsWith("video/") &&
                             extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0
                         ) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
+                        // One continuous timeline, always moving forward on each track.
+                        val track = outputTracksByMime.getValue(mime)
+                        val relativeUs = (captureUs - zeroUs).coerceAtLeast(0L)
+                        val pts = maxOf(relativeUs, (lastPtsByTrack[track] ?: -1L) + 1L)
+                        lastPtsByTrack[track] = pts
                         info.set(0, size, pts, flags)
-                        muxer!!.writeSampleData(outputTracksByMime.getValue(mime), buffer, info)
+                        muxer!!.writeSampleData(track, buffer, info)
                         extractor.advance()
                         buffer.clear()
                     }

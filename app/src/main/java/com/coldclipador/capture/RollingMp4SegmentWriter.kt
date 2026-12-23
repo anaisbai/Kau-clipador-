@@ -22,6 +22,7 @@ class RollingMp4SegmentWriter(
     private var segmentFile: File? = null
     private var segmentStartUs: Long? = null
     private var segmentEndUs: Long? = null
+    private var segmentBaseUs: Long? = null
     private var sequence = 0L
     private var closed = false
     @Volatile private var checkpointRequested = false
@@ -77,13 +78,14 @@ class RollingMp4SegmentWriter(
         val copy = MediaCodec.BufferInfo().apply {
             set(info.offset, info.size, info.presentationTimeUs, info.flags)
         }
+        segmentBaseUs = minOf(segmentBaseUs ?: info.presentationTimeUs, info.presentationTimeUs)
         buffer.position(info.offset)
         buffer.limit(info.offset + info.size)
         (muxer ?: error("Segment muxer unavailable")).writeSampleData(trackIndex, buffer, copy)
     }
 
     /** Finalize at the next video keyframe so the snapshot has a fresh segment boundary. */
-    fun checkpointAtNextKeyFrame(timeoutMs: Long = 7_000L): Boolean {
+    fun checkpointAtNextKeyFrame(timeoutMs: Long = 12_000L): Boolean {
         val latch = CountDownLatch(1)
         checkpointLatch = latch
         checkpointRotationsRemaining = 2
@@ -119,6 +121,7 @@ class RollingMp4SegmentWriter(
             segmentFile = file
             segmentStartUs = null
             segmentEndUs = null
+            segmentBaseUs = null
         } catch (error: Exception) {
             try { next.release() } catch (_: Exception) { }
             file.delete()
@@ -131,6 +134,7 @@ class RollingMp4SegmentWriter(
         val file = segmentFile
         val start = segmentStartUs
         val end = segmentEndUs
+        val base = segmentBaseUs
         var finalized = false
         try {
             active.stop()
@@ -145,7 +149,7 @@ class RollingMp4SegmentWriter(
             segmentEndUs = null
         }
         if (finalized && file != null && start != null && end != null && end > start && file.length() > 0L) {
-            onSegmentFinalized(SegmentRingBuffer.Segment(file, start / 1_000L, end / 1_000L + 1L))
+            onSegmentFinalized(SegmentRingBuffer.Segment(file, start / 1_000L, end / 1_000L + 1L, base ?: start))
         } else {
             file?.delete()
         }

@@ -11,7 +11,13 @@ class SegmentRingBuffer(
     private val retentionSeconds: Int,
     private val maxSegments: Int = 512
 ) {
-    data class Segment(val file: File, val startedAtMs: Long, val endedAtMs: Long) {
+    data class Segment(
+        val file: File,
+        val startedAtMs: Long,
+        val endedAtMs: Long,
+        /** Capture-clock time of the file's zero: MediaMuxer restarts timestamps in every file. */
+        val baseUs: Long = startedAtMs * 1_000L
+    ) {
         init { require(endedAtMs > startedAtMs) }
     }
 
