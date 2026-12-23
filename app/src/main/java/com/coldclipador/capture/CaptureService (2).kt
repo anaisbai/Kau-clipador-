@@ -39,206 +39,334 @@ import java.util.concurrent.atomic.AtomicBoolean
 /**
  * Capture engine: authorized MediaProjection -> AVC surface encoder plus AAC audio -> MP4.
  *
+ * One SESSION (projection + virtual display + floating bubble) can hold several RECORDINGS.
+ * Clip mode: one recording starts with the session and only feeds the rolling buffer.
+ * Manual mode: nothing is recorded until REC is tapped; each stop saves one video and the
+ * bubble stays on screen.
+ *
  * The activity must obtain screen-capture consent and RECORD_AUDIO permission before starting
- * this service. Playback capture remains subject to Android's per-app capture policy. The rolling
- * buffer stores finalized audio/video segments and exports only complete requested windows.
+ * this service. Playback capture remains subject to Android's per-app capture policy.
  */
 class CaptureService : Service() {
-    private val stopping = AtomicBoolean(false)
+
+    private class VideoSettings(
+        val width: Int,
+        val height: Int,
+        val fps: Int,
+        val bitrate: Int,
+        val codecName: String
+    )
+
+    /** Everything that belongs to ONE recording. */
+    private class Recording(
+        val id: Int,
+        val encoder: MediaCodec,
+        val surface: Surface,
+        val audio: AudioCaptureEngine,
+        val fps: Int,
+        /** Full video file and muxer: manual mode only. */
+        val file: File?,
+        val muxer: MediaMuxer?
+    ) {
+        val stopping = AtomicBoolean(false)
+        val timeline = PauseTimeline()
+        @Volatile var paused = false
+        /** Rolling buffer: clip mode only. */
+        @Volatile var ring: SegmentRingBuffer? = null
+        @Volatile var rolling: RollingMp4SegmentWriter? = null
+        @Volatile var latestEncodedPtsUs = 0L
+    }
+
+    /** Removes paused time from the timestamps, so a pause does not become a frozen picture. */
+    private class PauseTimeline {
+        private val pauses = mutableListOf<LongArray>()
+
+        @Synchronized
+        fun pause(nowUs: Long) {
+            pauses.add(longArrayOf(nowUs, Long.MAX_VALUE))
+        }
+
+        @Synchronized
+        fun resume(nowUs: Long) {
+            val last = pauses.lastOrNull() ?: return
+            if (last[1] == Long.MAX_VALUE) last[1] = nowUs
+        }
+
+        @Synchronized
+        fun map(ptsUs: Long): Long {
+            var removed = 0L
+            for (pause in pauses) removed += (minOf(ptsUs, pause[1]) - pause[0]).coerceAtLeast(0L)
+            return ptsUs - removed
+        }
+    }
+
+    private class PendingSample(val audio: Boolean, val bytes: ByteArray, val pts: Long, val flags: Int)
+
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var projection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
-    private var encoder: MediaCodec? = null
-    private var inputSurface: Surface? = null
-    private var muxer: MediaMuxer? = null
-    private var drainThread: Thread? = null
-    private var outputFile: File? = null
-    private var trackIndex = -1
-    private var muxerStarted = false
-    private var muxerFinalized = false
-    private var rollingWriter: RollingMp4SegmentWriter? = null
-    private var audioEngine: AudioCaptureEngine? = null
-    private var audioTrackIndex = -1
+    private var videoSettings: VideoSettings? = null
     private var audioMode = AudioMode.INTERNAL
-    @Volatile private var audioInputFailed = false
-    private var segmentRing: SegmentRingBuffer? = null
-    @Volatile private var latestEncodedPtsUs = 0L
+    private var manualMode = false
+    private var sessionEnding = false
+    private var recordingCounter = 0
+    @Volatile private var recording: Recording? = null
     private val retroExporting = AtomicBoolean(false)
-    @Volatile private var encoderReachedEos = false
-    private var outputWidth = 0
-    private var outputHeight = 0
-    private var outputFps = 30
+
     private var overlayManager: WindowManager? = null
     private var overlayView: View? = null
-    @Volatile private var manuallyPaused = false
+    private var bubbleView: TextView? = null
+    private var bubbleBackground: GradientDrawable? = null
+    private var controlsView: View? = null
+    private var pauseButton: Button? = null
+    private val restoreBubble = Runnable { renderBubble() }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_STOP -> {
-                stopCapture()
-                return START_NOT_STICKY
-            }
+            ACTION_STOP -> endSession()
             ACTION_PAUSE -> {
                 pauseManualCapture()
-                return START_NOT_STICKY
+                if (projection == null) stopSelf()
             }
             ACTION_RESUME -> {
                 resumeManualCapture()
-                return START_NOT_STICKY
+                if (projection == null) stopSelf()
             }
-            ACTION_START -> {
-                if (projection != null) return START_NOT_STICKY
-                audioMode = try { AudioMode.valueOf(intent.getStringExtra(EXTRA_AUDIO_MODE) ?: AudioMode.INTERNAL.name) }
-                    catch (_: Exception) { AudioMode.INTERNAL }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    val microphoneType = if (
-                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
-                        (audioMode == AudioMode.MICROPHONE || audioMode == AudioMode.INTERNAL_AND_MICROPHONE)
-                    ) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
-                    val foregroundTypes = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or microphoneType
-                    startForeground(
-                        NOTIFICATION_ID,
-                        buildNotification(),
-                        foregroundTypes
-                    )
-                } else {
-                    startForeground(NOTIFICATION_ID, buildNotification())
-                }
-                val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0)
-                val resultData = if (Build.VERSION.SDK_INT >= 33) {
-                    intent.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
-                } else {
-                    @Suppress("DEPRECATION")
-                    intent.getParcelableExtra(EXTRA_RESULT_DATA)
-                }
-                if (resultData == null || resultCode == 0) {
-                    stopSelf()
-                    return START_NOT_STICKY
-                }
-                val width = intent.getIntExtra(EXTRA_WIDTH, 0)
-                val height = intent.getIntExtra(EXTRA_HEIGHT, 0)
-                val fps = intent.getIntExtra(EXTRA_FPS, 30)
-                val bitrate = intent.getIntExtra(EXTRA_BITRATE, 4_000_000)
-                val codecName = intent.getStringExtra(EXTRA_CODEC_NAME)
-                try {
-                    require(!codecName.isNullOrBlank()) { "No validated AVC encoder was selected" }
-                    startCapture(resultCode, resultData, width, height, fps, bitrate, codecName)
-                } catch (error: Exception) {
-                    Log.e(TAG, "Unable to start screen capture", error)
-                    showServiceMessage("Não foi possível gravar: ${error.message ?: error.javaClass.simpleName}")
-                    stopCapture()
-                }
-            }
+            ACTION_START -> startSession(intent)
             else -> stopSelf()
         }
         return START_NOT_STICKY
     }
 
-    private fun startCapture(
-        resultCode: Int,
-        resultData: Intent,
-        width: Int,
-        height: Int,
-        fps: Int,
-        bitrate: Int,
-        codecName: String
-    ) {
-        require(width >= 2 && height >= 2 && width % 2 == 0 && height % 2 == 0)
-        require(fps in 30..60 && bitrate in 4_000_000..100_000_000)
-        outputWidth = width
-        outputHeight = height
-        outputFps = fps
-
-        val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        val activeProjection = manager.getMediaProjection(resultCode, resultData)
-            ?: error("MediaProjection authorization was not granted")
-        projection = activeProjection
-        audioInputFailed = false
-        audioEngine = AudioCaptureEngine(this, activeProjection, audioMode) { error ->
-            Log.e(TAG, "Audio capture input failed", error)
-            showServiceMessage("Falha na captura de áudio: ${error.message ?: "erro"}")
-            audioInputFailed = true
-            if (drainThread != null) stopCapture()
+    private fun startSession(intent: Intent) {
+        if (projection != null) {
+            showServiceMessage("Já está ativo. Toque em Encerrar antes de iniciar de novo.")
+            return
         }
-        audioEngine!!.start()
-        activeProjection.registerCallback(object : MediaProjection.Callback() {
-            override fun onStop() {
-                stopCapture()
-            }
-        }, null)
-
-        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
-            setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-            setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
-            setInteger(MediaFormat.KEY_FRAME_RATE, fps)
-            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
-            setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L)
+        audioMode = try { AudioMode.valueOf(intent.getStringExtra(EXTRA_AUDIO_MODE) ?: AudioMode.INTERNAL.name) }
+            catch (_: Exception) { AudioMode.INTERNAL }
+        manualMode = intent.getBooleanExtra(EXTRA_MANUAL_MODE, false)
+        sessionEnding = false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val microphoneType = if (
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+                (audioMode == AudioMode.MICROPHONE || audioMode == AudioMode.INTERNAL_AND_MICROPHONE)
+            ) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
+            val foregroundTypes = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or microphoneType
+            startForeground(
+                NOTIFICATION_ID,
+                buildNotification(),
+                foregroundTypes
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, buildNotification())
         }
-        val codec = MediaCodec.createByCodecName(codecName)
-        encoder = codec
-        codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-        val surface = codec.createInputSurface()
-        inputSurface = surface
-        val recordingDirectory = getExternalFilesDir("recordings")
-            ?: error("External recordings directory is unavailable")
-        val file = File(recordingDirectory, "coldclip_${System.currentTimeMillis()}.mp4")
-        file.parentFile?.let { check(it.exists() || it.mkdirs()) }
-        outputFile = file
-        muxer = MediaMuxer(file.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-        muxerFinalized = false
-        encoderReachedEos = false
-        codec.start()
+        val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0)
+        val resultData = if (Build.VERSION.SDK_INT >= 33) {
+            intent.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableExtra(EXTRA_RESULT_DATA)
+        }
+        if (resultData == null || resultCode == 0) {
+            stopSelf()
+            return
+        }
+        val width = intent.getIntExtra(EXTRA_WIDTH, 0)
+        val height = intent.getIntExtra(EXTRA_HEIGHT, 0)
+        val fps = intent.getIntExtra(EXTRA_FPS, 30)
+        val bitrate = intent.getIntExtra(EXTRA_BITRATE, 4_000_000)
+        val codecName = intent.getStringExtra(EXTRA_CODEC_NAME)
+        try {
+            require(!codecName.isNullOrBlank()) { "No validated AVC encoder was selected" }
+            require(width >= 2 && height >= 2 && width % 2 == 0 && height % 2 == 0)
+            require(fps in 30..60 && bitrate in 4_000_000..100_000_000)
+            videoSettings = VideoSettings(width, height, fps, bitrate, codecName)
 
-        virtualDisplay = activeProjection.createVirtualDisplay(
-            "ColdClipador",
-            width,
-            height,
-            resources.displayMetrics.densityDpi,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-            surface,
-            null,
-            null
-        ) ?: error("Could not create virtual display")
+            val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            val activeProjection = manager.getMediaProjection(resultCode, resultData)
+                ?: error("MediaProjection authorization was not granted")
+            projection = activeProjection
+            activeProjection.registerCallback(object : MediaProjection.Callback() {
+                override fun onStop() {
+                    if (projection === activeProjection) endSession()
+                }
+            }, mainHandler)
 
-        drainThread = Thread({ drainEncoder(codec) }, "ColdClip-MP4-Writer").apply { start() }
-        if (audioInputFailed) stopCapture()
-        showFloatingControls()
+            // Android 14+ allows only one virtual display per authorization, so it is created
+            // once and each recording just plugs its encoder surface into it.
+            virtualDisplay = activeProjection.createVirtualDisplay(
+                "ColdClipador",
+                width,
+                height,
+                resources.displayMetrics.densityDpi,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                null,
+                null,
+                null
+            ) ?: error("Could not create virtual display")
+
+            isActive = true
+            showFloatingControls()
+            if (!manualMode) startRecording()
+        } catch (error: Exception) {
+            Log.e(TAG, "Unable to start screen capture", error)
+            showServiceMessage("Não foi possível gravar: ${error.message ?: error.javaClass.simpleName}")
+            endSession()
+        }
     }
 
-    private fun drainEncoder(codec: MediaCodec) {
-        val audioCodec = audioEngine?.encoder ?: error("AAC encoder unavailable")
+    private fun startRecording() {
+        if (recording != null || sessionEnding) return
+        val activeProjection = projection ?: return
+        val display = virtualDisplay ?: return
+        val settings = videoSettings ?: return
+        val id = ++recordingCounter
+        var audio: AudioCaptureEngine? = null
+        var codec: MediaCodec? = null
+        var surface: Surface? = null
+        var file: File? = null
+        var muxer: MediaMuxer? = null
+        try {
+            val engine = AudioCaptureEngine(this, activeProjection, audioMode) { error ->
+                Log.e(TAG, "Audio capture input failed", error)
+                showServiceMessage("Falha na captura de áudio: ${error.message ?: "erro"}")
+                mainHandler.post {
+                    if (recording?.id == id) {
+                        if (manualMode) stopRecording() else endSession()
+                    }
+                }
+            }
+            audio = engine
+            engine.start()
+
+            val format = MediaFormat.createVideoFormat(
+                MediaFormat.MIMETYPE_VIDEO_AVC, settings.width, settings.height
+            ).apply {
+                setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+                setInteger(MediaFormat.KEY_BIT_RATE, settings.bitrate)
+                setInteger(MediaFormat.KEY_FRAME_RATE, settings.fps)
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
+                setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000L)
+            }
+            val videoCodec = MediaCodec.createByCodecName(settings.codecName)
+            codec = videoCodec
+            videoCodec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            val input = videoCodec.createInputSurface()
+            surface = input
+
+            if (manualMode) {
+                val directory = getExternalFilesDir("recordings")
+                    ?: error("External recordings directory is unavailable")
+                check(directory.exists() || directory.mkdirs())
+                val target = File(directory, "coldclip_${System.currentTimeMillis()}.mp4")
+                file = target
+                muxer = MediaMuxer(target.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            }
+            videoCodec.start()
+            display.setSurface(input)
+
+            val started = Recording(id, videoCodec, input, engine, settings.fps, file, muxer)
+            recording = started
+            Thread({ drainEncoder(started) }, "ColdClip-MP4-Writer").start()
+            renderBubble()
+        } catch (error: Exception) {
+            recording = null
+            try { display.setSurface(null) } catch (_: Exception) { }
+            try { codec?.stop() } catch (_: Exception) { }
+            try { codec?.release() } catch (_: Exception) { }
+            try { audio?.stop() } catch (_: Exception) { }
+            try { surface?.release() } catch (_: Exception) { }
+            try { muxer?.release() } catch (_: Exception) { }
+            file?.delete()
+            throw error
+        }
+    }
+
+    /** Ask the encoders to finish; the writer thread saves the file and reports back. */
+    private fun stopRecording() {
+        val rec = recording ?: return
+        if (!rec.stopping.compareAndSet(false, true)) return
+        try { virtualDisplay?.setSurface(null) } catch (_: Exception) { }
+        Thread({
+            try { rec.audio.signalEndOfInput() } catch (error: Exception) {
+                Log.w(TAG, "Could not signal AAC end of stream", error)
+            }
+        }, "ColdClip-AudioStop").start()
+        try {
+            rec.encoder.signalEndOfInputStream()
+        } catch (error: Exception) {
+            Log.w(TAG, "Could not signal encoder end of stream", error)
+        }
+        renderBubble()
+    }
+
+    private fun drainEncoder(rec: Recording) {
         val info = MediaCodec.BufferInfo()
         val audioInfo = MediaCodec.BufferInfo()
         var videoFormat: MediaFormat? = null
         var audioFormat: MediaFormat? = null
         var videoEos = false
         var audioEos = false
+        var reachedEos = false
+        var ready = false
         var idleAfterStop = 0
-        data class PendingSample(val audio: Boolean, val bytes: ByteArray, val pts: Long, val flags: Int)
+        var videoTrack = -1
+        var audioTrack = -1
+        var lastVideoPtsUs = -1L
+        var lastAudioPtsUs = -1L
         val pending = mutableListOf<PendingSample>()
         var pendingBytes = 0
-        val performance = CapturePerformanceMonitor(outputFps)
+        val performance = CapturePerformanceMonitor(rec.fps)
 
-        fun startMuxerIfReady() {
-            if (muxerStarted || videoFormat == null || audioFormat == null) return
-            trackIndex = muxer!!.addTrack(videoFormat!!)
-            audioTrackIndex = muxer!!.addTrack(audioFormat!!)
-            muxer!!.start()
-            muxerStarted = true
-            val segmentDirectory = getExternalFilesDir("retro_segments")
-                ?: File(filesDir, "retro_segments")
-            segmentDirectory.listFiles()?.forEach { stale ->
-                if (stale.isFile && stale.name.startsWith("retro_")) stale.delete()
+        fun write(isAudio: Boolean, data: ByteBuffer, sample: MediaCodec.BufferInfo) {
+            val full = rec.muxer
+            if (full != null) {
+                val last = if (isAudio) lastAudioPtsUs else lastVideoPtsUs
+                // Audio is already gapless (its clock stops while paused); only video is shifted.
+                val time = if (isAudio) sample.presentationTimeUs
+                    else rec.timeline.map(sample.presentationTimeUs)
+                val pts = maxOf(time, last + 1L)
+                if (isAudio) lastAudioPtsUs = pts else lastVideoPtsUs = pts
+                val outInfo = MediaCodec.BufferInfo().apply {
+                    set(sample.offset, sample.size, pts, sample.flags)
+                }
+                val view = data.duplicate()
+                view.position(sample.offset)
+                view.limit(sample.offset + sample.size)
+                full.writeSampleData(if (isAudio) audioTrack else videoTrack, view, outInfo)
+            } else {
+                if (isAudio) rec.rolling?.writeAudio(data, sample)
+                else rec.rolling?.writeVideo(data, sample)
             }
-            val ring = SegmentRingBuffer(segmentDirectory, retentionSeconds = 300, maxSegments = 512)
-            segmentRing = ring
-            rollingWriter = RollingMp4SegmentWriter(segmentDirectory, segmentDurationUs = 5_000_000L) { segment ->
-                ring.addSegment(segment)
-                Log.d(TAG, "Retro buffer segment finalized: ${segment.file.name}")
-            }.also { it.start(videoFormat!!, audioFormat!!) }
+        }
+
+        fun startOutputIfReady() {
+            val video = videoFormat ?: return
+            val audio = audioFormat ?: return
+            if (ready) return
+            val full = rec.muxer
+            if (full != null) {
+                videoTrack = full.addTrack(video)
+                audioTrack = full.addTrack(audio)
+                full.start()
+            } else {
+                val segmentDirectory = getExternalFilesDir("retro_segments")
+                    ?: File(filesDir, "retro_segments")
+                segmentDirectory.listFiles()?.forEach { stale ->
+                    if (stale.isFile && stale.name.startsWith("retro_")) stale.delete()
+                }
+                val ring = SegmentRingBuffer(segmentDirectory, retentionSeconds = 300, maxSegments = 512)
+                rec.ring = ring
+                rec.rolling = RollingMp4SegmentWriter(segmentDirectory, segmentDurationUs = 5_000_000L) { segment ->
+                    ring.addSegment(segment)
+                    Log.d(TAG, "Retro buffer segment finalized: ${segment.file.name}")
+                }.also { it.start(video, audio) }
+            }
+            ready = true
             pending.sortedBy { it.pts }.forEach { sample ->
-                val target = if (sample.audio) audioTrackIndex else trackIndex
                 val sampleInfo = MediaCodec.BufferInfo().apply {
                     set(0, sample.bytes.size, sample.pts, sample.flags)
                 }
@@ -246,12 +374,7 @@ class CaptureService : Service() {
                     put(sample.bytes)
                     flip()
                 }
-                muxer!!.writeSampleData(target, sampleBuffer, sampleInfo)
-                val rollingInfo = MediaCodec.BufferInfo().apply {
-                    set(0, sample.bytes.size, sample.pts, sample.flags)
-                }
-                if (sample.audio) rollingWriter?.writeAudio(sampleBuffer, rollingInfo)
-                else rollingWriter?.writeVideo(sampleBuffer, rollingInfo)
+                write(sample.audio, sampleBuffer, sampleInfo)
             }
             pending.clear()
             pendingBytes = 0
@@ -259,54 +382,48 @@ class CaptureService : Service() {
 
         fun writeOrQueue(isAudio: Boolean, buffer: ByteBuffer, sampleInfo: MediaCodec.BufferInfo) {
             if (sampleInfo.size <= 0 || sampleInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) return
-            if (!muxerStarted) {
-                val copy = ByteArray(sampleInfo.size)
-                val duplicate = buffer.duplicate()
-                duplicate.position(sampleInfo.offset)
-                duplicate.limit(sampleInfo.offset + sampleInfo.size)
-                duplicate.get(copy)
-                pendingBytes += copy.size
-                check(pendingBytes <= MAX_PENDING_MUXER_BYTES) {
-                    "Audio/video encoders did not become ready in time"
-                }
-                pending += PendingSample(isAudio, copy, sampleInfo.presentationTimeUs, sampleInfo.flags)
-            } else {
-                val target = if (isAudio) audioTrackIndex else trackIndex
-                val outInfo = MediaCodec.BufferInfo().apply {
-                    set(sampleInfo.offset, sampleInfo.size, sampleInfo.presentationTimeUs, sampleInfo.flags)
-                }
-                val directBuffer = buffer.duplicate()
-                directBuffer.position(sampleInfo.offset)
-                directBuffer.limit(sampleInfo.offset + sampleInfo.size)
-                muxer!!.writeSampleData(target, directBuffer, outInfo)
+            if (ready) {
+                write(isAudio, buffer, sampleInfo)
+                return
             }
+            val copy = ByteArray(sampleInfo.size)
+            val duplicate = buffer.duplicate()
+            duplicate.position(sampleInfo.offset)
+            duplicate.limit(sampleInfo.offset + sampleInfo.size)
+            duplicate.get(copy)
+            pendingBytes += copy.size
+            check(pendingBytes <= MAX_PENDING_MUXER_BYTES) {
+                "Audio/video encoders did not become ready in time"
+            }
+            pending.add(PendingSample(isAudio, copy, sampleInfo.presentationTimeUs, sampleInfo.flags))
         }
 
         try {
+            val videoCodec = rec.encoder
+            val audioCodec = rec.audio.encoder
             while (!videoEos || !audioEos) {
                 var madeProgress = false
                 if (!videoEos) {
-                    val index = codec.dequeueOutputBuffer(info, 5_000)
+                    val index = videoCodec.dequeueOutputBuffer(info, 5_000)
                     when {
                         index == MediaCodec.INFO_TRY_AGAIN_LATER -> Unit
                         index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                             check(videoFormat == null) { "Video output format changed more than once" }
-                            videoFormat = codec.outputFormat
-                            startMuxerIfReady()
+                            videoFormat = videoCodec.outputFormat
+                            startOutputIfReady()
                             madeProgress = true
                         }
                         index >= 0 -> {
-                            val buffer = codec.getOutputBuffer(index)
+                            val buffer = videoCodec.getOutputBuffer(index)
                             if (buffer != null && info.size > 0 &&
                                 info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0
                             ) {
                                 performance.onEncodedFrame(info.presentationTimeUs)
-                                latestEncodedPtsUs = info.presentationTimeUs
+                                rec.latestEncodedPtsUs = info.presentationTimeUs
                                 writeOrQueue(false, buffer, info)
-                                if (muxerStarted) rollingWriter?.writeVideo(buffer, info)
                             }
                             videoEos = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
-                            codec.releaseOutputBuffer(index, false)
+                            videoCodec.releaseOutputBuffer(index, false)
                             madeProgress = true
                         }
                     }
@@ -319,14 +436,13 @@ class CaptureService : Service() {
                         audioIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                             check(audioFormat == null) { "Audio output format changed more than once" }
                             audioFormat = audioCodec.outputFormat
-                            startMuxerIfReady()
+                            startOutputIfReady()
                             madeProgress = true
                         }
                         audioIndex >= 0 -> {
                             val audioBuffer = audioCodec.getOutputBuffer(audioIndex)
                             if (audioBuffer != null && audioInfo.size > 0) {
                                 writeOrQueue(true, audioBuffer, audioInfo)
-                                if (muxerStarted) rollingWriter?.writeAudio(audioBuffer, audioInfo)
                             }
                             audioEos = audioInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
                             audioCodec.releaseOutputBuffer(audioIndex, false)
@@ -335,7 +451,7 @@ class CaptureService : Service() {
                     }
                 }
 
-                if (stopping.get() && !madeProgress) {
+                if (rec.stopping.get() && !madeProgress) {
                     idleAfterStop++
                     check(idleAfterStop <= MAX_IDLE_DRAINS_AFTER_STOP) {
                         "Audio/video encoders did not emit end-of-stream after stop"
@@ -344,38 +460,112 @@ class CaptureService : Service() {
                     idleAfterStop = 0
                 }
             }
-            check(muxerStarted) { "Audio/video muxer did not receive both encoder formats" }
-            encoderReachedEos = true
+            check(ready) { "Audio/video muxer did not receive both encoder formats" }
+            reachedEos = true
         } catch (error: Exception) {
             Log.e(TAG, "Audio/video MP4 encoding failed", error)
             showServiceMessage("A gravação falhou: ${error.message ?: error.javaClass.simpleName}")
         } finally {
             val stats = performance.snapshot()
             Log.i(TAG, "Encoder output: frames=${stats.encodedFrames}, avgFps=${stats.averageFps}, maxGapUs=${stats.maxFrameGapUs}, largeGaps=${stats.gapsOverOneFrame}")
-            try { rollingWriter?.finish() } catch (error: Exception) {
+            // If the writer failed by itself, unplug the display before releasing the surface.
+            if (!rec.stopping.getAndSet(true)) {
+                try { virtualDisplay?.setSurface(null) } catch (_: Exception) { }
+            }
+            try { rec.rolling?.finish() } catch (error: Exception) {
                 Log.e(TAG, "Could not finalize rolling retro segments", error)
             }
-            rollingWriter = null
-            finishResources()
+            rec.rolling = null
+            val saved = releaseAndPublish(rec, ready, reachedEos)
+            mainHandler.post { onRecordingFinished(rec, saved) }
         }
     }
 
-    /** Disconnect/reconnect the display surface without destroying the active encoder. */
-    @Synchronized
-    private fun pauseManualCapture() {
-        if (stopping.get()) return
-        virtualDisplay?.setSurface(null)
-        audioEngine?.setPaused(true)
-        manuallyPaused = true
+    /** Runs on the writer thread. Returns true when a full video reached the gallery. */
+    private fun releaseAndPublish(rec: Recording, muxerStarted: Boolean, reachedEos: Boolean): Boolean {
+        // Stop/release the codec before releasing its input Surface. Releasing the
+        // Surface first can race codec teardown on some vendor MediaCodec drivers.
+        try { rec.encoder.stop() } catch (_: Exception) { }
+        try { rec.encoder.release() } catch (_: Exception) { }
+        try { rec.audio.stop() } catch (_: Exception) { }
+        try { rec.surface.release() } catch (_: Exception) { }
+
+        val muxer = rec.muxer ?: return false
+        val file = rec.file ?: return false
+        var finalized = false
+        try {
+            if (muxerStarted) {
+                muxer.stop()
+                finalized = true
+            }
+        } catch (error: Exception) {
+            Log.w(TAG, "Could not finalize MP4 muxer", error)
+        }
+        try { muxer.release() } catch (_: Exception) { }
+
+        val complete = file.exists() && file.length() > 0L && finalized && reachedEos
+        var saved = false
+        if (complete) {
+            try {
+                publishToGallery(file)
+                saved = true
+            } catch (error: Exception) {
+                Log.e(TAG, "Could not publish recording to gallery", error)
+            }
+        }
+        if (saved || !complete) file.delete()
+        return saved
     }
 
-    @Synchronized
+    private fun onRecordingFinished(rec: Recording, saved: Boolean) {
+        if (recording !== rec) return
+        recording = null
+        if (manualMode) {
+            showSaveResult(saved)
+            showServiceMessage(if (saved) "Vídeo salvo na galeria." else "O vídeo não foi para a galeria.")
+        }
+        // In clip mode the session cannot go on without its buffer.
+        if (sessionEnding || !manualMode) closeSession()
+    }
+
+    private fun endSession() {
+        if (sessionEnding) return
+        sessionEnding = true
+        if (recording != null) stopRecording() else closeSession()
+    }
+
+    private fun closeSession() {
+        sessionEnding = true
+        try { virtualDisplay?.release() } catch (_: Exception) { }
+        virtualDisplay = null
+        val activeProjection = projection
+        projection = null
+        try { activeProjection?.stop() } catch (_: Exception) { }
+        removeFloatingControls()
+        isActive = false
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    /** Disconnect the display surface without destroying the active encoder. */
+    private fun pauseManualCapture() {
+        val rec = recording ?: return
+        if (!manualMode || rec.paused || rec.stopping.get()) return
+        rec.paused = true
+        rec.timeline.pause(System.nanoTime() / 1_000L)
+        virtualDisplay?.setSurface(null)
+        rec.audio.setPaused(true)
+        renderBubble()
+    }
+
     private fun resumeManualCapture() {
-        if (stopping.get()) return
-        val surface = inputSurface ?: return
-        virtualDisplay?.setSurface(surface)
-        audioEngine?.setPaused(false)
-        manuallyPaused = false
+        val rec = recording ?: return
+        if (!manualMode || !rec.paused || rec.stopping.get()) return
+        rec.paused = false
+        rec.timeline.resume(System.nanoTime() / 1_000L)
+        virtualDisplay?.setSurface(rec.surface)
+        rec.audio.setPaused(false)
+        renderBubble()
     }
 
     private fun showFloatingControls() {
@@ -385,90 +575,52 @@ class CaptureService : Service() {
             return
         }
         val manager = getSystemService(WINDOW_SERVICE) as WindowManager
+        val density = resources.displayMetrics.density
+        // Aligned to the right so the bubble does not move when the manual controls open.
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            gravity = Gravity.END
             setPadding(8, 8, 8, 8)
         }
-        val bubbleSize = (64 * resources.displayMetrics.density).toInt()
+        val bubbleSize = (64 * density).toInt()
+        val background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setStroke((2 * density).toInt(), 0xFFFFFFFF.toInt())
+        }
         val bubble = TextView(this).apply {
-            text = "REC"
-            textSize = 15f
             setTextColor(0xFFFFFFFF.toInt())
             gravity = Gravity.CENTER
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(0xFFE53935.toInt())
-                setStroke((2 * resources.displayMetrics.density).toInt(), 0xFFFFFFFF.toInt())
-            }
+            this.background = background
             elevation = 8f
-            contentDescription = "Controles flutuantes do Cold Clipador"
         }
-        val clipBubble = TextView(this).apply {
-            text = "CLIP"
-            textSize = 13f
-            setTextColor(0xFFFFFFFF.toInt())
-            gravity = Gravity.CENTER
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(0xFF6A1B9A.toInt())
-                setStroke((2 * resources.displayMetrics.density).toInt(), 0xFFFFFFFF.toInt())
-            }
-            elevation = 8f
-            contentDescription = "Salvar os últimos 30 segundos"
-        }
-        val bubbleRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        bubbleRow.addView(bubble, LinearLayout.LayoutParams(bubbleSize, bubbleSize).apply {
-            rightMargin = (8 * resources.displayMetrics.density).toInt()
-        })
-        bubbleRow.addView(clipBubble, LinearLayout.LayoutParams(bubbleSize, bubbleSize))
-        panel.addView(bubbleRow)
+        panel.addView(bubble, LinearLayout.LayoutParams(bubbleSize, bubbleSize))
 
-        val controls = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(10, 8, 10, 8)
-            setBackgroundColor(0xDD202124.toInt())
-            visibility = View.GONE
-        }
-        controls.addView(TextView(this).apply {
-            text = "COLD CLIP • GRAVAÇÃO"
-            setTextColor(0xFFFFFFFF.toInt())
-            textSize = 12f
-            gravity = Gravity.CENTER
-        })
-        val pauseResumeButton = Button(this).apply {
-            text = if (manuallyPaused) "Continuar" else "Pausar"
-            setOnClickListener {
-                if (manuallyPaused) {
-                    resumeManualCapture()
-                    text = "Pausar"
-                } else {
-                    pauseManualCapture()
-                    text = "Continuar"
+        var controls: LinearLayout? = null
+        if (manualMode) {
+            val box = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(10, 8, 10, 8)
+                setBackgroundColor(0xDD202124.toInt())
+                visibility = View.GONE
+            }
+            val pause = Button(this).apply {
+                text = "Pausar"
+                setOnClickListener {
+                    if (recording?.paused == true) resumeManualCapture() else pauseManualCapture()
                 }
             }
+            box.addView(pause)
+            box.addView(Button(this).apply {
+                text = "Parar e salvar"
+                setOnClickListener {
+                    box.visibility = View.GONE
+                    stopRecording()
+                }
+            })
+            panel.addView(box)
+            pauseButton = pause
+            controls = box
         }
-        controls.addView(pauseResumeButton)
-        fun modeText() = if (preferences().getBoolean(KEY_SAVE_FULL_VIDEO, true)) {
-            "Modo: gravação manual"
-        } else {
-            "Modo: só clipes de 30 s"
-        }
-        controls.addView(Button(this).apply {
-            text = modeText()
-            setOnClickListener {
-                val current = preferences().getBoolean(KEY_SAVE_FULL_VIDEO, true)
-                preferences().edit().putBoolean(KEY_SAVE_FULL_VIDEO, !current).apply()
-                text = modeText()
-            }
-        })
-        controls.addView(Button(this).apply {
-            text = "Parar gravação"
-            setOnClickListener { stopCapture() }
-        })
-        panel.addView(controls)
 
         val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -485,63 +637,109 @@ class CaptureService : Service() {
             y = 180
         }
 
-        bubble.setOnClickListener {
-            controls.visibility = if (controls.visibility == View.VISIBLE) View.GONE else View.VISIBLE
-        }
-        clipBubble.setOnClickListener { exportRetroactiveClip(30) }
-        fun makeBubbleDraggable(view: View) {
-            var downX = 0f
-            var downY = 0f
-            var startX = 0
-            var startY = 0
-            var moved = false
-            view.setOnTouchListener { _, event ->
-                when (event.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> {
-                        downX = event.rawX
-                        downY = event.rawY
-                        startX = params.x
-                        startY = params.y
-                        moved = false
-                        true
-                    }
-                    MotionEvent.ACTION_MOVE -> {
-                        val dx = event.rawX - downX
-                        val dy = event.rawY - downY
-                        if (kotlin.math.abs(dx) > 6f || kotlin.math.abs(dy) > 6f) moved = true
-                        if (moved) {
-                            params.x = (startX - dx).toInt().coerceAtLeast(0)
-                            params.y = (startY + dy).toInt().coerceAtLeast(0)
-                            try { manager.updateViewLayout(panel, params) } catch (_: Exception) { }
-                        }
-                        true
-                    }
-                    MotionEvent.ACTION_UP -> {
-                        if (!moved) view.performClick()
-                        true
-                    }
-                    MotionEvent.ACTION_CANCEL -> true
-                    else -> false
+        bubble.setOnClickListener { onBubbleTapped() }
+
+        var downX = 0f
+        var downY = 0f
+        var startX = 0
+        var startY = 0
+        var moved = false
+        bubble.setOnTouchListener { view, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = event.rawX
+                    downY = event.rawY
+                    startX = params.x
+                    startY = params.y
+                    moved = false
+                    true
                 }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.rawX - downX
+                    val dy = event.rawY - downY
+                    if (kotlin.math.abs(dx) > 6f || kotlin.math.abs(dy) > 6f) moved = true
+                    if (moved) {
+                        params.x = (startX - dx).toInt().coerceAtLeast(0)
+                        params.y = (startY + dy).toInt().coerceAtLeast(0)
+                        try { manager.updateViewLayout(panel, params) } catch (_: Exception) { }
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (!moved) view.performClick()
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> true
+                else -> false
             }
         }
-        makeBubbleDraggable(bubble)
-        makeBubbleDraggable(clipBubble)
 
         try {
             manager.addView(panel, params)
             overlayManager = manager
             overlayView = panel
+            bubbleView = bubble
+            bubbleBackground = background
+            controlsView = controls
+            renderBubble()
         } catch (error: Exception) {
             Log.w(TAG, "Could not display floating controls", error)
             showServiceMessage("Não foi possível mostrar a bolinha: ${error.message ?: error.javaClass.simpleName}")
         }
     }
 
+    private fun onBubbleTapped() {
+        if (!manualMode) {
+            exportRetroactiveClip(30)
+            return
+        }
+        val rec = recording
+        if (rec == null) {
+            try {
+                startRecording()
+                if (recording != null) controlsView?.visibility = View.VISIBLE
+            } catch (error: Exception) {
+                Log.e(TAG, "Unable to start recording", error)
+                showServiceMessage("Não foi possível gravar: ${error.message ?: error.javaClass.simpleName}")
+                showSaveResult(false)
+            }
+        } else if (rec.stopping.get()) {
+            showServiceMessage("Ainda salvando o vídeo anterior.")
+        } else {
+            val controls = controlsView ?: return
+            controls.visibility = if (controls.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+        }
+    }
+
+    /** Draws the bubble according to the current state. */
+    private fun renderBubble() {
+        val bubble = bubbleView ?: return
+        bubble.removeCallbacks(restoreBubble)
+        val rec = recording
+        bubble.textSize = 14f
+        if (manualMode) {
+            bubble.text = when {
+                rec == null -> "REC"
+                rec.stopping.get() -> "..."
+                rec.paused -> "PAUSA"
+                else -> "● REC"
+            }
+            bubble.contentDescription = "Gravação manual"
+            bubbleBackground?.setColor(COLOR_RED)
+        } else {
+            bubble.text = "CLIP"
+            bubble.contentDescription = "Salvar os últimos 30 segundos"
+            bubbleBackground?.setColor(COLOR_PURPLE)
+        }
+        pauseButton?.text = if (rec?.paused == true) "Continuar" else "Pausar"
+        if (rec == null) controlsView?.visibility = View.GONE
+    }
+
     private fun exportRetroactiveClip(durationSeconds: Int) {
-        val ring = segmentRing
-        val writer = rollingWriter
-        if (ring == null || writer == null || stopping.get()) {
+        val rec = recording
+        val ring = rec?.ring
+        val writer = rec?.rolling
+        if (rec == null || ring == null || writer == null || rec.stopping.get()) {
             showSaveResult(false)
             showServiceMessage("A gravação ainda está iniciando.")
             return
@@ -556,7 +754,7 @@ class CaptureService : Service() {
                 // Pede um quadro-chave agora para fechar o trecho atual. Se a tela estiver
                 // parada e ele não vier, usa os trechos que já foram fechados.
                 try {
-                    encoder?.setParameters(android.os.Bundle().apply {
+                    rec.encoder.setParameters(android.os.Bundle().apply {
                         putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
                     })
                 } catch (error: Exception) {
@@ -570,7 +768,6 @@ class CaptureService : Service() {
                 val output = File(cacheDir, "coldclip_retro_${System.currentTimeMillis()}.mp4")
                 RetroClipExporter().export(snapshot, endMs - durationSeconds * 1_000L, endMs, output)
                 publishToGallery(output)
-                publishedFiles.remove(output.absolutePath)
                 output.delete()
                 showSaveResult(true)
                 showServiceMessage("Clipe salvo na galeria.")
@@ -580,7 +777,7 @@ class CaptureService : Service() {
                 showServiceMessage(error.message ?: "Não foi possível salvar o clipe.")
             } finally {
                 if (snapshot.isNotEmpty()) {
-                    val nowMs = ring.latestEndedAtMs() ?: latestEncodedPtsUs / 1_000L
+                    val nowMs = ring.latestEndedAtMs() ?: rec.latestEncodedPtsUs / 1_000L
                     ring.releaseWindow(snapshot, nowMs)
                 }
                 retroExporting.set(false)
@@ -588,126 +785,34 @@ class CaptureService : Service() {
         }, "ColdClip-RetroExport").start()
     }
 
-    private fun preferences() = getSharedPreferences("capture_settings", MODE_PRIVATE)
-
-    /** Selo grande no meio da tela: verde se foi para a galeria, vermelho se não foi. */
+    /** O confere aparece na própria bolinha: mesmo lugar e mesmo tamanho. */
     private fun showSaveResult(saved: Boolean) {
-        Handler(Looper.getMainLooper()).post {
-            if (!android.provider.Settings.canDrawOverlays(this)) return@post
-            val manager = getSystemService(WINDOW_SERVICE) as WindowManager
-            val size = (80 * resources.displayMetrics.density).toInt()
-            val badge = TextView(this).apply {
-                text = if (saved) "✓" else "✕"
-                textSize = 40f
-                setTextColor(0xFFFFFFFF.toInt())
-                gravity = Gravity.CENTER
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.OVAL
-                    setColor(if (saved) 0xFF2E7D32.toInt() else 0xFFC62828.toInt())
-                }
-            }
-            val params = WindowManager.LayoutParams(
-                size,
-                size,
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
-                PixelFormat.TRANSLUCENT
-            )
-            try {
-                manager.addView(badge, params)
-                Handler(Looper.getMainLooper()).postDelayed({
-                    try { manager.removeView(badge) } catch (_: Exception) { }
-                }, 1_800L)
-            } catch (error: Exception) {
-                Log.w(TAG, "Could not show the save result", error)
-            }
+        mainHandler.post {
+            val bubble = bubbleView ?: return@post
+            bubble.removeCallbacks(restoreBubble)
+            bubble.text = if (saved) "✓" else "✕"
+            bubble.textSize = 30f
+            bubbleBackground?.setColor(if (saved) COLOR_RED else COLOR_GRAY)
+            bubble.postDelayed(restoreBubble, 1_500L)
         }
     }
 
     private fun showServiceMessage(message: String) {
-        Handler(Looper.getMainLooper()).post {
+        mainHandler.post {
             android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_LONG).show()
         }
     }
 
     private fun removeFloatingControls() {
         val view = overlayView ?: return
+        bubbleView?.removeCallbacks(restoreBubble)
         try { overlayManager?.removeView(view) } catch (_: Exception) { }
         overlayView = null
         overlayManager = null
-    }
-    private fun stopCapture() {
-        if (!stopping.compareAndSet(false, true)) return
-        virtualDisplay?.release()
-        virtualDisplay = null
-        if (drainThread != null) {
-            Thread({
-                try { audioEngine?.signalEndOfInput() } catch (error: Exception) {
-                    Log.w(TAG, "Could not signal AAC end of stream", error)
-                }
-            }, "ColdClip-AudioStop").start()
-        } else {
-            try { audioEngine?.stop() } catch (_: Exception) { }
-            audioEngine = null
-        }
-        try {
-            encoder?.signalEndOfInputStream()
-        } catch (error: Exception) {
-            Log.w(TAG, "Could not signal encoder end of stream", error)
-        }
-        if (drainThread == null) finishResources()
-    }
-
-    @Synchronized
-    private fun finishResources() {
-        try { virtualDisplay?.release() } catch (_: Exception) { }
-        virtualDisplay = null
-        // Stop/release the codec before releasing its input Surface. Releasing the
-        // Surface first can race codec teardown on some vendor MediaCodec drivers.
-        try { encoder?.stop() } catch (_: Exception) { }
-        try { encoder?.release() } catch (_: Exception) { }
-        encoder = null
-        try { audioEngine?.stop() } catch (_: Exception) { }
-        audioEngine = null
-        try { inputSurface?.release() } catch (_: Exception) { }
-        inputSurface = null
-        try {
-            if (muxerStarted) {
-                muxer?.stop()
-                muxerFinalized = true
-            }
-        } catch (error: Exception) {
-            Log.w(TAG, "Could not finalize MP4 muxer", error)
-        }
-        try { muxer?.release() } catch (_: Exception) { }
-        muxer = null
-        muxerStarted = false
-        try { projection?.stop() } catch (_: Exception) { }
-        projection = null
-        val file = outputFile
-        if (file != null) {
-            val keepFull = preferences().getBoolean(KEY_SAVE_FULL_VIDEO, true)
-            val complete = file.exists() && file.length() > 0L && muxerFinalized && encoderReachedEos
-            var saved = false
-            if (keepFull) {
-                if (complete) {
-                    try {
-                        publishToGallery(file)
-                        publishedFiles.remove(file.absolutePath)
-                        saved = true
-                    } catch (error: Exception) {
-                        Log.e(TAG, "Could not publish recording to gallery", error)
-                    }
-                }
-                showSaveResult(saved)
-                showServiceMessage(if (saved) "Vídeo salvo na galeria." else "O vídeo não foi para a galeria.")
-            }
-            if (!keepFull || saved || !complete) file.delete()
-        }
-        outputFile = null
-        removeFloatingControls()
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        bubbleView = null
+        bubbleBackground = null
+        controlsView = null
+        pauseButton = null
     }
 
     private fun publishToGallery(source: File) {
@@ -729,7 +834,6 @@ class CaptureService : Service() {
             check(contentResolver.update(uri, published, null, null) == 1) {
                 "Could not finalize gallery entry"
             }
-            publishedFiles.add(source.absolutePath)
             try {
                 GalleryClipRepository(contentResolver).enforceLimit()
             } catch (error: Exception) {
@@ -771,7 +875,8 @@ class CaptureService : Service() {
     }
 
     override fun onDestroy() {
-        stopCapture()
+        endSession()
+        isActive = false
         super.onDestroy()
     }
 
@@ -788,8 +893,16 @@ class CaptureService : Service() {
         const val EXTRA_BITRATE = "capture_bitrate"
         const val EXTRA_CODEC_NAME = "capture_codec_name"
         const val EXTRA_AUDIO_MODE = "capture_audio_mode"
-        private const val KEY_SAVE_FULL_VIDEO = "save_full_video"
-        private val publishedFiles = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+        const val EXTRA_MANUAL_MODE = "capture_manual_mode"
+
+        /** True while the floating bubble is on screen (read by the main screen). */
+        @Volatile
+        var isActive = false
+            private set
+
+        private const val COLOR_RED = 0xFFE53935.toInt()
+        private const val COLOR_PURPLE = 0xFF6A1B9A.toInt()
+        private const val COLOR_GRAY = 0xFF424242.toInt()
         private const val NOTIFICATION_ID = 4102
         private const val MAX_IDLE_DRAINS_AFTER_STOP = 1_000
         private const val MAX_PENDING_MUXER_BYTES = 8 * 1024 * 1024
