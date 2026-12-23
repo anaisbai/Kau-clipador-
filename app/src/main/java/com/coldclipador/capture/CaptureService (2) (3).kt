@@ -621,21 +621,26 @@ class CaptureService : Service() {
                     if (recording?.paused == true) resumeManualCapture() else pauseManualCapture()
                 }
             }
-            box.addView(pause)
+            val buttonParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            box.addView(pause, buttonParams)
             box.addView(Button(this).apply {
                 text = "Parar e salvar"
                 setOnClickListener {
                     box.visibility = View.GONE
                     stopRecording()
                 }
-            })
+            }, buttonParams)
             box.addView(Button(this).apply {
-                text = "Excluir"
+                text = "Excluir gravação"
+                contentDescription = "Excluir gravação manual sem salvar na galeria"
                 setOnClickListener {
                     box.visibility = View.GONE
                     discardRecording()
                 }
-            })
+            }, buttonParams)
             panel.addView(box)
             pauseButton = pause
             controls = box
