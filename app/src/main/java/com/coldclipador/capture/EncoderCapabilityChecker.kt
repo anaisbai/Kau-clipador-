@@ -56,8 +56,13 @@ object EncoderCapabilityChecker {
 
             if (bitrate !in video.bitrateRange) continue
 
+            // Check the exact requested size and frame rate. A codec's broad
+            // advertised range is not enough: mobile encoders can have narrower
+            // limits at 720p/1080p and 60 FPS.
             val supported = try {
-                video.areSizeAndRateSupported(width, height, frameRate.toDouble())
+                val rateRange = video.getSupportedFrameRatesFor(width, height)
+                frameRate.toDouble() in rateRange &&
+                    video.areSizeAndRateSupported(width, height, frameRate.toDouble())
             } catch (_: IllegalArgumentException) {
                 false
             }
