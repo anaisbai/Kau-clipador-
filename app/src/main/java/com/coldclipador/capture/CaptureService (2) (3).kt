@@ -138,8 +138,11 @@ class CaptureService : Service() {
                 }
                 mainHandler.post {
                     if (projection == null || sessionEnding) return@post
-                    if (status != null && !SupabaseControl.isAllowed(status)) {
-                        showServiceMessage("Captura encerrada pelo controle remoto.")
+                    if (status == null || !SupabaseControl.isAllowed(status)) {
+                        showServiceMessage(
+                            if (status == null) "Captura encerrada: não foi possível confirmar a autorização."
+                            else "Captura encerrada pelo controle remoto."
+                        )
                         endSession()
                     } else {
                         mainHandler.postDelayed(this, REMOTE_STATUS_INTERVAL_MS)
