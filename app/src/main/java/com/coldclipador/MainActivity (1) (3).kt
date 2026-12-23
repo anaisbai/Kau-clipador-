@@ -119,32 +119,37 @@ class MainActivity : Activity() {
         val start = Button(this).apply {
             text = "Iniciar gravação de tela"
             setOnClickListener {
-                if (CaptureService.isActive) {
-                    Toast.makeText(
-                        this@MainActivity,
-                        "Já está ativo. Toque em Encerrar antes de iniciar de novo.",
-                        Toast.LENGTH_LONG
-                    ).show()
-                    return@setOnClickListener
-                }
-                // Sem esta permissão a gravação começaria sem nenhuma bolinha.
-                if (!Settings.canDrawOverlays(this@MainActivity)) {
-                    Toast.makeText(
-                        this@MainActivity,
-                        "Na lista, toque em Cold Clipador, ative a permissão e volte para Iniciar.",
-                        Toast.LENGTH_LONG
-                    ).show()
-                    openOverlaySettings()
-                    return@setOnClickListener
-                }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
-                    checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
-                ) {
-                    pendingCaptureAfterAudioPermission = true
-                    requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_AUDIO_PERMISSION)
-                } else {
-                    requestScreenCaptureConsent()
-                }
+                isEnabled = false
+                statusLabel?.text = "Verificando autorização no servidor..."
+                Thread {
+                    val remoteStatus = try {
+                        SupabaseControl.fetchStatus()
+                    } catch (_: Exception) {
+                        null
+                    }
+                    runOnUiThread {
+                        isEnabled = true
+                        when {
+                            remoteStatus == null -> {
+                                statusLabel?.text = "Não foi possível verificar o Supabase. Verifique a internet e tente novamente."
+                                Toast.makeText(
+                                    this@MainActivity,
+                                    "Não foi possível verificar a autorização.",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                            !SupabaseControl.isAllowed(remoteStatus) -> {
+                                statusLabel?.text = "Aplicativo temporariamente bloqueado."
+                                Toast.makeText(
+                                    this@MainActivity,
+                                    "O gravador está temporariamente indisponível.",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                            else -> startCaptureFlow()
+                        }
+                    }
+                }.start()
             }
         }
         root.addView(start)
@@ -182,6 +187,35 @@ class MainActivity : Activity() {
         applyMode(preferences.getString(KEY_MODE, MODE_CLIP) ?: MODE_CLIP)
         // Rolagem para os botões de baixo não ficarem escondidos em telas menores.
         setContentView(ScrollView(this).apply { addView(root) })
+    }
+
+    private fun startCaptureFlow() {
+        if (CaptureService.isActive) {
+            Toast.makeText(
+                this,
+                "Já está ativo. Toque em Encerrar antes de iniciar de novo.",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+        // Sem esta permissão a gravação começaria sem nenhuma bolinha.
+        if (!Settings.canDrawOverlays(this)) {
+            Toast.makeText(
+                this,
+                "Na lista, toque em Cold Clipador, ative a permissão e volte para Iniciar.",
+                Toast.LENGTH_LONG
+            ).show()
+            openOverlaySettings()
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+            checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingCaptureAfterAudioPermission = true
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_AUDIO_PERMISSION)
+        } else {
+            requestScreenCaptureConsent()
+        }
     }
 
     private fun openOverlaySettings() {
