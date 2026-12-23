@@ -151,7 +151,7 @@ class AudioCaptureEngine(
                 if (paused) {
                     playbackQueue.clear()
                     microphoneQueue.clear()
-                    ptsUs = System.nanoTime() / 1_000L
+                    // ptsUs is not advanced: the saved video skips the paused time.
                     Thread.sleep(10)
                     continue
                 }
