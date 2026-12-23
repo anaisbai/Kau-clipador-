@@ -972,6 +972,6 @@ class CaptureService : Service() {
         private const val MAX_IDLE_DRAINS_AFTER_STOP = 1_000
         private const val MAX_PENDING_MUXER_BYTES = 48 * 1024 * 1024
         private const val TAG = "ColdClipCapture"
-        private const val REMOTE_STATUS_INTERVAL_MS = 60_000L
+        private const val REMOTE_STATUS_INTERVAL_MS = 5_000L
     }
 }
