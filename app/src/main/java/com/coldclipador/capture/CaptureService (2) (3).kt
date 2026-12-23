@@ -133,7 +133,7 @@ class CaptureService : Service() {
                 val status = try {
                     SupabaseControl.fetchStatus()
                 } catch (error: Exception) {
-                    Log.w(TAG, "Supabase status check failed; keeping the current session", error)
+                    Log.w(TAG, "Supabase status check failed; closing the session for safety", error)
                     null
                 }
                 mainHandler.post {
