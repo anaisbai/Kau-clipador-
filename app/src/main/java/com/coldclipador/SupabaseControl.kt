@@ -21,6 +21,7 @@ object SupabaseControl {
             connectTimeout = 8_000
             readTimeout = 8_000
             setRequestProperty("apikey", PUBLISHABLE_KEY)
+            setRequestProperty("Authorization", "Bearer $PUBLISHABLE_KEY")
             setRequestProperty("Accept", "application/json")
         }
         try {
