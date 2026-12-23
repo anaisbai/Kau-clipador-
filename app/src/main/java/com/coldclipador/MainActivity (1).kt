@@ -80,16 +80,16 @@ class MainActivity : Activity() {
         label("Bitrate")
         val legacyBitrate = (preferences.getString("bitrate", "4 Mbps") ?: "4 Mbps")
             .substringBefore(" ").toIntOrNull() ?: 4
-        val initialBitrate = preferences.getInt("bitrate_mbps", legacyBitrate).coerceIn(4, 100)
+        val initialBitrate = preferences.getInt("bitrate_mbps", legacyBitrate).coerceIn(4, 8)
         val bitrateValue = label("$initialBitrate Mbps", 15f)
         val bitrateSlider = SeekBar(this).apply {
-            max = 96
+            max = 4
             progress = initialBitrate - 4
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
                     val value = progress + 4
                     bitrateValue.text = "$value Mbps"
-                    preferences.edit().putInt("bitrate_mbps", value).apply()
+                    preferences.edit().putInt("bitrate_mbps", value.coerceIn(4, 8)).apply()
                 }
                 override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
                 override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
@@ -271,7 +271,7 @@ class MainActivity : Activity() {
         val legacyBitrate = (preferences.getString("bitrate", "4 Mbps") ?: "4 Mbps")
             .substringBefore(" ").toIntOrNull() ?: 4
         val wantedBitrate = preferences.getInt("bitrate_mbps", legacyBitrate)
-            .coerceIn(4, 100) * 1_000_000
+            .coerceIn(4, 8) * 1_000_000
 
         // Primeiro a proporção real da tela; se o encoder recusar, o 16:9 padrão (ex.: 1280x720).
         // As larguras são múltiplas de 16, que os encoders de hardware costumam exigir.
@@ -281,23 +281,40 @@ class MainActivity : Activity() {
         ).distinct()
         val bitrates = listOf(wantedBitrate, 8_000_000, 4_000_000)
             .filter { it <= wantedBitrate }.distinct()
-        val options = listOf(wantedFps, 30).distinct().flatMap { rate ->
-            widths.mapNotNull { width ->
-                bitrates.asSequence().mapNotNull { rateBits ->
-                    try {
-                        EncoderCapabilityChecker.findSupportedAvcEncoder(width, selectedShort, rate, rateBits)
-                    } catch (error: Exception) {
-                        null
-                    }
-                }.firstOrNull()
+        // Never silently replace the FPS selected by the user. Test every candidate
+        // size/bitrate at that exact rate, preferring hardware encoders.
+        val options = widths.flatMap { width ->
+            bitrates.mapNotNull { rateBits ->
+                try {
+                    EncoderCapabilityChecker.findSupportedAvcEncoder(
+                        width, selectedShort, wantedFps, rateBits
+                    )
+                } catch (_: Exception) {
+                    null
+                }
             }
         }
-        val supportedEncoder = options.firstOrNull { it.hardwareAccelerated && it.frameRate == wantedFps }
-            ?: options.firstOrNull { it.hardwareAccelerated }
+        val supportedEncoder = options.firstOrNull { it.hardwareAccelerated }
             ?: options.firstOrNull()
         if (supportedEncoder == null) {
-            statusLabel?.text = "Este aparelho não aceitou essa resolução. Tente uma menor."
-            Toast.makeText(this, "Escolha uma resolução menor.", Toast.LENGTH_LONG).show()
+            val lowerFpsAvailable = wantedFps > 30 && widths.any { width ->
+                bitrates.any { rateBits ->
+                    try {
+                        EncoderCapabilityChecker.findSupportedAvcEncoder(
+                            width, selectedShort, 30, rateBits
+                        ) != null
+                    } catch (_: Exception) {
+                        false
+                    }
+                }
+            }
+            val message = if (lowerFpsAvailable) {
+                "Este aparelho não encontrou encoder compatível com ${selectedShort}p a $wantedFps FPS. 30 FPS está disponível; altere o FPS para continuar."
+            } else {
+                "Este aparelho não encontrou encoder compatível com ${selectedShort}p a $wantedFps FPS. Tente outra resolução ou bitrate."
+            }
+            statusLabel?.text = message
+            Toast.makeText(this, message, Toast.LENGTH_LONG).show()
             return
         }
         val outputWidth = supportedEncoder.width
