@@ -760,11 +760,16 @@ class CaptureService : Service() {
                 } catch (error: Exception) {
                     Log.w(TAG, "Could not request a sync frame", error)
                 }
-                writer.checkpointAtNextKeyFrame(3_000L)
+                val checkpointed = writer.checkpointAtNextKeyFrame(3_000L)
+                if (!checkpointed) {
+                    Log.w(TAG, "Checkpoint timed out; exporting only if finalized segments cover the full window")
+                }
                 val endMs = ring.latestEndedAtMs()
                     ?: error("Grave pelo menos alguns segundos antes de clipar.")
-                snapshot = ring.acquireWindow(endMs, durationSeconds)
-                if (snapshot.isEmpty()) error("Ainda não há vídeo para clipar.")
+                snapshot = ring.acquireCompleteWindow(endMs, durationSeconds)
+                if (snapshot.isEmpty()) {
+                    error("O buffer ainda não tem 30 segundos completos. Aguarde mais um pouco e tente novamente.")
+                }
                 val output = File(cacheDir, "coldclip_retro_${System.currentTimeMillis()}.mp4")
                 RetroClipExporter().export(snapshot, endMs - durationSeconds * 1_000L, endMs, output)
                 publishToGallery(output)
@@ -792,7 +797,7 @@ class CaptureService : Service() {
             bubble.removeCallbacks(restoreBubble)
             bubble.text = if (saved) "✓" else "✕"
             bubble.textSize = 30f
-            bubbleBackground?.setColor(if (saved) COLOR_RED else COLOR_GRAY)
+            bubbleBackground?.setColor(if (saved) COLOR_GREEN else COLOR_GRAY)
             bubble.postDelayed(restoreBubble, 1_500L)
         }
     }
@@ -903,6 +908,7 @@ class CaptureService : Service() {
         private const val COLOR_RED = 0xFFE53935.toInt()
         private const val COLOR_PURPLE = 0xFF6A1B9A.toInt()
         private const val COLOR_GRAY = 0xFF424242.toInt()
+        private const val COLOR_GREEN = 0xFF2E7D32.toInt()
         private const val NOTIFICATION_ID = 4102
         private const val MAX_IDLE_DRAINS_AFTER_STOP = 1_000
         private const val MAX_PENDING_MUXER_BYTES = 8 * 1024 * 1024
