@@ -1,5 +1,7 @@
 package com.coldclipador
 
+import com.coldclipador.SupabaseControl
+
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
@@ -34,6 +36,53 @@ class MainActivity : Activity() {
     private var pendingCaptureAfterAudioPermission = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        showControlLoading()
+        Thread({
+            val allowed = try {
+                SupabaseControl.isAllowed(SupabaseControl.fetchStatus())
+            } catch (error: Exception) {
+                android.util.Log.e("ColdClipControl", "Não foi possível verificar o controle remoto", error)
+                false
+            }
+            runOnUiThread {
+                if (allowed) {
+                    buildMainUi()
+                } else {
+                    showBlockedScreen()
+                }
+            }
+        }, "ColdClip-InitialControlCheck").start()
+    }
+
+    private fun showControlLoading() {
+        setContentView(TextView(this).apply {
+            text = "Verificando autorização..."
+            textSize = 18f
+            gravity = Gravity.CENTER
+        })
+    }
+
+    private fun showBlockedScreen() {
+        setContentView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(32, 32, 32, 32)
+            addView(TextView(this@MainActivity).apply {
+                text = "APLICATIVO DESATIVADO"
+                textSize = 23f
+                gravity = Gravity.CENTER
+            })
+            addView(TextView(this@MainActivity).apply {
+                text = "O acesso ao Cold Clipador está bloqueado pelo controle remoto."
+                textSize = 16f
+                gravity = Gravity.CENTER
+                setPadding(0, 16, 0, 0)
+            })
+        })
+    }
+
+    private fun buildMainUi() {
         super.onCreate(savedInstanceState)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
