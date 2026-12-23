@@ -118,39 +118,9 @@ class MainActivity : Activity() {
 
         val start = Button(this).apply {
             text = "Iniciar gravação de tela"
-            setOnClickListener {
-                isEnabled = false
-                statusLabel?.text = "Verificando autorização no servidor..."
-                Thread {
-                    val remoteStatus = try {
-                        SupabaseControl.fetchStatus()
-                    } catch (_: Exception) {
-                        null
-                    }
-                    runOnUiThread {
-                        isEnabled = true
-                        when {
-                            remoteStatus == null -> {
-                                statusLabel?.text = "Não foi possível verificar o Supabase. Verifique a internet e tente novamente."
-                                Toast.makeText(
-                                    this@MainActivity,
-                                    "Não foi possível verificar a autorização.",
-                                    Toast.LENGTH_LONG
-                                ).show()
-                            }
-                            !SupabaseControl.isAllowed(remoteStatus) -> {
-                                statusLabel?.text = "Aplicativo temporariamente bloqueado."
-                                Toast.makeText(
-                                    this@MainActivity,
-                                    "O gravador está temporariamente indisponível.",
-                                    Toast.LENGTH_LONG
-                                ).show()
-                            }
-                            else -> startCaptureFlow()
-                        }
-                    }
-                }.start()
-            }
+            // A tela inicial não bloqueia a abertura. O CaptureService consulta
+            // o Supabase durante a captura, em intervalos de 5 segundos.
+            setOnClickListener { startCaptureFlow() }
         }
         root.addView(start)
 
