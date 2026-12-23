@@ -613,7 +613,8 @@ class CaptureService : Service() {
                 orientation = LinearLayout.VERTICAL
                 setPadding(10, 8, 10, 8)
                 setBackgroundColor(0xDD202124.toInt())
-                visibility = View.GONE
+                // Keep manual controls visible directly under the REC bubble.
+                visibility = View.VISIBLE
             }
             val pause = Button(this).apply {
                 text = "Pausar"
@@ -756,7 +757,8 @@ class CaptureService : Service() {
             bubbleBackground?.setColor(COLOR_PURPLE)
         }
         pauseButton?.text = if (rec?.paused == true) "Continuar" else "Pausar"
-        if (rec == null) controlsView?.visibility = View.GONE
+        // Do not hide the manual controls when idle: "Excluir gravação" stays visible
+        // in the floating REC control panel, ready for the next manual recording.
     }
 
     private fun exportRetroactiveClip(durationSeconds: Int) {
