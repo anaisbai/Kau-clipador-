@@ -83,7 +83,6 @@ class MainActivity : Activity() {
     }
 
     private fun buildMainUi() {
-        super.onCreate(savedInstanceState)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
