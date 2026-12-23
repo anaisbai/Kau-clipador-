@@ -277,7 +277,6 @@ class MainActivity : Activity() {
         // Só a largura tem alternativa (proporção da tela ou 16:9), com a mesma altura.
         // As larguras são múltiplas de 16, que os encoders de hardware costumam exigir.
         val widths = listOf(
-            selectedShort * sourceLong / sourceShort / 16 * 16,
             selectedShort * 16 / 9 / 16 * 16
         ).distinct()
         val encoder = EncoderCapabilityChecker.findForcedAvcEncoder(widths, selectedShort, wantedFps, wantedBitrate)
