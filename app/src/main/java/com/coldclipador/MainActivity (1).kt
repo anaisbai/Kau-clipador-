@@ -18,6 +18,7 @@ import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.SeekBar
 import android.widget.TextView
@@ -49,6 +50,12 @@ class MainActivity : Activity() {
             }
         }
 
+        // Botões que só fazem sentido na gravação manual.
+        val manualOnly = mutableListOf<View>()
+        fun applyMode(mode: String) {
+            manualOnly.forEach { it.visibility = if (mode == MODE_MANUAL) View.VISIBLE else View.GONE }
+        }
+
         fun setting(title: String, key: String, values: List<String>, defaultValue: String) {
             label(title)
             val spinner = Spinner(this)
@@ -59,6 +66,7 @@ class MainActivity : Activity() {
                 override fun onNothingSelected(parent: AdapterView<*>?) = Unit
                 override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
                     preferences.edit().putString(key, values[position]).apply()
+                    if (key == KEY_MODE) applyMode(values[position])
                 }
             }
             root.addView(spinner)
@@ -66,6 +74,7 @@ class MainActivity : Activity() {
 
         label("COLD CLIPADOR", 26f)
         label("Gravação de tela, áudio e clipes retroativos", 15f)
+        setting("Modo", KEY_MODE, listOf(MODE_CLIP, MODE_MANUAL), MODE_CLIP)
         setting("Resolução", "resolution", listOf("480p", "720p", "1080p", "2K"), "480p")
         setting("FPS", "fps", listOf("30", "60"), "30")
         label("Bitrate")
@@ -110,6 +119,14 @@ class MainActivity : Activity() {
         val start = Button(this).apply {
             text = "Iniciar gravação de tela"
             setOnClickListener {
+                if (CaptureService.isActive) {
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Já está ativo. Toque em Encerrar antes de iniciar de novo.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    return@setOnClickListener
+                }
                 // Sem esta permissão a gravação começaria sem nenhuma bolinha.
                 if (!Settings.canDrawOverlays(this@MainActivity)) {
                     Toast.makeText(
@@ -140,6 +157,7 @@ class MainActivity : Activity() {
             }
         }
         root.addView(pause)
+        manualOnly.add(pause)
 
         val resume = Button(this).apply {
             text = "Retomar gravação"
@@ -149,18 +167,21 @@ class MainActivity : Activity() {
             }
         }
         root.addView(resume)
+        manualOnly.add(resume)
 
         val stop = Button(this).apply {
-            text = "Parar gravação"
+            text = "Encerrar e tirar a bolinha"
             setOnClickListener {
                 startService(Intent(this@MainActivity, CaptureService::class.java).setAction(CaptureService.ACTION_STOP))
-                statusLabel?.text = "Solicitação para parar enviada."
+                statusLabel?.text = "Encerrando."
             }
         }
         root.addView(stop)
         statusLabel = label("Pronto. Configure o áudio e inicie a captura.", 14f)
         label("Escolha áudio interno, microfone ou os dois. A captura interna depende das regras do Android e do aplicativo/jogo; alguns sons podem ser bloqueados.", 13f)
-        setContentView(root)
+        applyMode(preferences.getString(KEY_MODE, MODE_CLIP) ?: MODE_CLIP)
+        // Rolagem para os botões de baixo não ficarem escondidos em telas menores.
+        setContentView(ScrollView(this).apply { addView(root) })
     }
 
     private fun openOverlaySettings() {
@@ -283,7 +304,8 @@ class MainActivity : Activity() {
         val outputHeight = supportedEncoder.height
         val fps = supportedEncoder.frameRate
         val bitrate = supportedEncoder.bitrate
-        val summary = "Gravando em ${outputWidth}x$outputHeight, $fps FPS, ${bitrate / 1_000_000} Mbps"
+        val manualMode = preferences.getString(KEY_MODE, MODE_CLIP) == MODE_MANUAL
+        val summary = "${outputWidth}x$outputHeight, $fps FPS, ${bitrate / 1_000_000} Mbps"
         if (fps != wantedFps || bitrate != wantedBitrate) {
             Toast.makeText(this, "Seu celular não aceitou tudo. $summary.", Toast.LENGTH_LONG).show()
         }
@@ -303,11 +325,16 @@ class MainActivity : Activity() {
                 else -> AudioMode.INTERNAL
             }
             putExtra(CaptureService.EXTRA_AUDIO_MODE, audioMode.name)
+            putExtra(CaptureService.EXTRA_MANUAL_MODE, manualMode)
         }
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(serviceIntent)
             else startService(serviceIntent)
-            statusLabel?.text = "$summary. Confira a notificação."
+            statusLabel?.text = if (manualMode) {
+                "Pronto ($summary). Toque na bolinha REC para começar a gravar."
+            } else {
+                "Gravando ($summary). Toque em CLIP para salvar os últimos 30 s."
+            }
         } catch (error: Exception) {
             statusLabel?.text = "Não foi possível iniciar: ${error.message ?: "erro do Android"}"
             Toast.makeText(this, "Falha ao iniciar a captura.", Toast.LENGTH_LONG).show()
@@ -315,6 +342,9 @@ class MainActivity : Activity() {
     }
 
     companion object {
+        private const val KEY_MODE = "capture_mode"
+        private const val MODE_CLIP = "Clipe 30 segundos"
+        private const val MODE_MANUAL = "Manual"
         private const val REQUEST_CAPTURE = 7204
         private const val REQUEST_AUDIO_PERMISSION = 7205
     }
