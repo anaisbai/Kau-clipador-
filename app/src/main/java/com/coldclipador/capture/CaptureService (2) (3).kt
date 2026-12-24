@@ -835,7 +835,8 @@ class CaptureService : Service() {
                 RetroClipExporter().export(snapshot, endMs - durationSeconds * 1_000L, endMs, output)
                 publishToGallery(output)
                 output.delete()
-                // O indicador verde na bolinha confirma que o clipe foi salvo.
+                // Confirma na bolinha somente depois que o vídeo foi publicado na galeria.
+                showSaveResult(true)
                 // Não mostrar Toast de sucesso para clipes de 30 segundos.
             } catch (error: Exception) {
                 Log.e(TAG, "Retroactive clip export failed", error)
